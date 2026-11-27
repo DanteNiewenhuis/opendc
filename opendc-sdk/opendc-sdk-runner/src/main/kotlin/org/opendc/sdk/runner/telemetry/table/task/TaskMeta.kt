@@ -30,11 +30,14 @@ import java.time.Duration
  * The static attributes of a task. Task samples only carry what changes during the run, so these are exported once per
  * task.
  *
+ * @property nodeCount The number of nodes of the task, each on its own host. [cpuCount], [memCapacity] and [gpuCount] are
+ *   per node.
  * @property memCapacity The memory requested by the task in MiB.
  * @property submissionTime The time the task was submitted, in milliseconds since the start of the simulation.
  */
 public data class TaskMeta(
     public val taskId: Int,
+    public val nodeCount: Int,
     public val cpuCount: Int,
     public val memCapacity: Long,
     public val gpuCount: Int,
@@ -50,6 +53,7 @@ public data class TaskMeta(
         ): TaskMeta =
             TaskMeta(
                 taskId = task.id,
+                nodeCount = task.nodeCount,
                 cpuCount = task.cpuCoreCount,
                 memCapacity = task.memorySize.toMiB().toLong(),
                 gpuCount = task.gpuCoreCount,

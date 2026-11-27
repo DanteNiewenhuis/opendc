@@ -25,34 +25,37 @@ package org.opendc.simulator.compute.workload;
 import java.util.List;
 import java.util.Map;
 import org.jetbrains.annotations.NotNull;
+import org.opendc.simulator.flow.engine.FlowEngine;
 import org.opendc.simulator.flow.graph.FlowEdge;
 import org.opendc.simulator.flow.graph.FlowNode;
 
 /**
- * An interval based model that periodically triggers the connected WorkloadNode to make a snapshot.
+ * An interval based model that periodically triggers a {@link VirtualCluster} to make a snapshot, using the checkpoint
+ * settings of its chain.
  */
 public class CheckpointNode extends FlowNode {
-    private WorkloadNode workload;
+    private VirtualCluster cluster;
     private long checkpointInterval;
     private final long checkpointDuration;
     private final double checkpointIntervalScaling;
 
     private long startOfInterval;
 
-    public CheckpointNode(@NotNull WorkloadNode workload) {
-        super(workload.getEngine());
+    public CheckpointNode(FlowEngine engine, @NotNull VirtualCluster cluster) {
+        super(engine);
 
-        this.checkpointInterval = workload.getCheckpointInterval();
-        this.checkpointDuration = workload.getCheckpointDuration();
-        this.checkpointIntervalScaling = workload.getCheckpointIntervalScaling();
-        this.workload = workload;
+        ChainWorkload workload = cluster.getSnapshot();
+        this.checkpointInterval = workload.checkpointInterval();
+        this.checkpointDuration = workload.checkpointDuration();
+        this.checkpointIntervalScaling = workload.checkpointIntervalScaling();
+        this.cluster = cluster;
 
         this.startOfInterval = this.clock.millis();
     }
 
     @Override
     public long onUpdate(long now) {
-        if (this.workload == null) {
+        if (this.cluster == null) {
             return Long.MAX_VALUE;
         }
 
@@ -64,7 +67,7 @@ public class CheckpointNode extends FlowNode {
             return now + remainingTime;
         }
 
-        workload.makeSnapshot(now);
+        cluster.makeSnapshot(now);
 
         // start new fragment
         this.startOfInterval = now;
@@ -82,7 +85,7 @@ public class CheckpointNode extends FlowNode {
     public void close() {
         this.closeNode();
 
-        this.workload = null;
+        this.cluster = null;
     }
 
     @Override

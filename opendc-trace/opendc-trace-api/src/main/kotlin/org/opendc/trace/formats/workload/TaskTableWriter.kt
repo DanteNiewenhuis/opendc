@@ -35,6 +35,7 @@ import org.opendc.trace.conv.TASK_GPU_COUNT
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.conv.TASK_MEM_CAPACITY
 import org.opendc.trace.conv.TASK_NAME
+import org.opendc.trace.conv.TASK_NODE_COUNT
 import org.opendc.trace.conv.TASK_NUM_FRAGMENTS
 import org.opendc.trace.conv.TASK_PARENTS
 import org.opendc.trace.conv.TASK_SUBMISSION_TIME
@@ -58,6 +59,7 @@ internal class TaskTableWriter(private val writer: ParquetWriter<TaskParquetSche
     private var localCpuCount: Int = 0
     private var localCpuCapacity: Double = Double.NaN
     private var localMemCapacity: Double = Double.NaN
+    private var localNodeCount: Int = 1
     private var localGpuCount: Int = 0
     private var localGpuCapacity: Double = Double.NaN
     private var localParents = mutableSetOf<Int>()
@@ -75,6 +77,7 @@ internal class TaskTableWriter(private val writer: ParquetWriter<TaskParquetSche
         localCpuCount = 0
         localCpuCapacity = Double.NaN
         localMemCapacity = Double.NaN
+        localNodeCount = 1
         localGpuCount = 0
         localGpuCapacity = Double.NaN
         localParents.clear()
@@ -96,6 +99,7 @@ internal class TaskTableWriter(private val writer: ParquetWriter<TaskParquetSche
                 localCpuCount,
                 localCpuCapacity,
                 localMemCapacity,
+                localNodeCount,
                 localGpuCount,
                 localGpuCapacity,
                 localParents,
@@ -123,6 +127,7 @@ internal class TaskTableWriter(private val writer: ParquetWriter<TaskParquetSche
             TASK_DEFERRABLE -> colNature
             TASK_DEADLINE -> colDeadline
             TASK_NUM_FRAGMENTS -> colNumFragments
+            TASK_NODE_COUNT -> colNodeCount
             else -> -1
         }
     }
@@ -147,6 +152,7 @@ internal class TaskTableWriter(private val writer: ParquetWriter<TaskParquetSche
             colCpuCount -> localCpuCount = value
             colGpuCount -> localGpuCount = value
             colNumFragments -> localNumFragments = value
+            colNodeCount -> localNodeCount = value
             else -> throw IllegalArgumentException("Invalid column or type [index $index]")
         }
     }
@@ -262,4 +268,5 @@ internal class TaskTableWriter(private val writer: ParquetWriter<TaskParquetSche
     private val colNature = 11
     private val colDeadline = 12
     private val colNumFragments = 13
+    private val colNodeCount = 14
 }

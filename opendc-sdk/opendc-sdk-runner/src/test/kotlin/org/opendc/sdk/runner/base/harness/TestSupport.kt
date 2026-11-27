@@ -198,8 +198,24 @@ internal fun fragment(
 ): TaskFragmentSpec = TaskFragmentSpec(TimeDelta.ofMs(duration), Frequency.ofMHz(cpuUsage), Frequency.ofMHz(gpuUsage))
 
 /**
+ * Builds an SDK [TaskFragmentSpec] for a task with several nodes, with the CPU usage and, optionally, the GPU usage of
+ * each node in MHz. The duration is in milliseconds.
+ */
+internal fun fragment(
+    duration: Long,
+    cpuUsages: List<Double>,
+    gpuUsages: List<Double>? = null,
+): TaskFragmentSpec =
+    TaskFragmentSpec(
+        duration = TimeDelta.ofMs(duration),
+        cpuUsage = Frequency.ofMHz(0),
+        cpuUsages = cpuUsages.map { Frequency.ofMHz(it) },
+        gpuUsages = gpuUsages?.map { Frequency.ofMHz(it) },
+    )
+
+/**
  * Builds an SDK [TaskSpec] reproducing the legacy `createTestTask`: per-core capacity is the peak
- * fragment usage, submission is parsed as a UTC instant, and memory is in MiB.
+ * fragment usage of any node, submission is parsed as a UTC instant, and memory is in MiB.
  * TODO: rewrite this to use the dsl
  */
 internal fun createTestTask(
@@ -212,6 +228,7 @@ internal fun createTestTask(
     fragments: List<TaskFragmentSpec>,
     parents: Set<Int> = emptySet(),
     children: Set<Int> = emptySet(),
+    nodeCount: Int = 1,
 ): TaskSpec {
     val submitMs = LocalDateTime.parse(submissionTime).toInstant(ZoneOffset.UTC).toEpochMilli()
     return TaskSpec(
@@ -219,15 +236,22 @@ internal fun createTestTask(
         submissionTime = TimeDelta.ofMs(submitMs),
         duration = TimeDelta.ofMs(duration),
         cpuCoreCount = cpuCoreCount.toShort(),
-        cpuCapacity = Frequency.ofMHz(fragments.maxOf { it.cpuUsage.toMHz() }),
+        cpuCapacity = Frequency.ofMHz(fragments.maxOf { fragment -> (0 until nodeCount).maxOf { fragment.cpuUsageOf(it).toMHz() } }),
         memory = DataSize.ofMiB(memCapacity),
         fragments = fragments,
         gpuCoreCount = gpuCoreCount.toShort(),
-        gpuCapacity = Frequency.ofMHz(fragments.maxOfOrNull { it.gpuUsage.toMHz() } ?: 0.0),
+        gpuCapacity =
+            Frequency.ofMHz(
+                fragments.maxOfOrNull {
+                        fragment ->
+                    (0 until nodeCount).maxOf { fragment.gpuUsageOf(it).toMHz() }
+                } ?: 0.0,
+            ),
         gpuMemory = DataSize.ofBytes(0),
         deferrable = false,
         parents = parents.toIntArray(),
         children = children.toIntArray(),
+        nodeCount = nodeCount,
     )
 }
 

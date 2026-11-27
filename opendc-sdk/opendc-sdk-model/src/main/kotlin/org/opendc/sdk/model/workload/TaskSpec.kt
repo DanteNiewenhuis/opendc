@@ -61,6 +61,8 @@ public val NO_DEADLINE: TimeDelta = TimeDelta.ofMs(-1)
  *   default unit is millisecond: a bare number such as `1000` means 1000 ms.
  * @property parents Identifiers of tasks that must complete before this task may start.
  * @property children Identifiers of tasks that depend on this task.
+ * @property nodeCount Number of nodes the task runs on, each on its own host, in lockstep through its [fragments]. The
+ *   CPU, GPU and memory requirements are per node.
  */
 @Serializable
 public data class TaskSpec(
@@ -78,12 +80,22 @@ public data class TaskSpec(
     public val deadline: TimeDelta = NO_DEADLINE,
     public val parents: IntArray = EMPTY_INT_ARRAY,
     public val children: IntArray = EMPTY_INT_ARRAY,
+    public val nodeCount: Int = 1,
 ) : Validatable {
     override fun validate(): List<ValidationIssue> =
         buildList {
             if (cpuCoreCount <= 0) add(ValidationIssue("cpuCoreCount", "must be greater than zero"))
             if (cpuCapacity <= Frequency.zero) add(ValidationIssue("cpuCapacity", "must be greater than zero"))
             if (fragments.isEmpty()) add(ValidationIssue("fragments", "must not be empty"))
+            if (nodeCount <= 0) add(ValidationIssue("nodeCount", "must be greater than zero"))
+            for ((i, fragment) in fragments.withIndex()) {
+                if (fragment.cpuUsages != null && fragment.cpuUsages.size != nodeCount) {
+                    add(ValidationIssue("fragments[$i].cpuUsages", "must have one entry per node ($nodeCount)"))
+                }
+                if (fragment.gpuUsages != null && fragment.gpuUsages.size != nodeCount) {
+                    add(ValidationIssue("fragments[$i].gpuUsages", "must have one entry per node ($nodeCount)"))
+                }
+            }
         }
 
     override fun equals(other: Any?): Boolean {
@@ -102,7 +114,8 @@ public data class TaskSpec(
             deferrable == other.deferrable &&
             deadline == other.deadline &&
             parents.contentEquals(other.parents) &&
-            children.contentEquals(other.children)
+            children.contentEquals(other.children) &&
+            nodeCount == other.nodeCount
     }
 
     override fun hashCode(): Int {
@@ -120,6 +133,7 @@ public data class TaskSpec(
         result = 31 * result + deadline.hashCode()
         result = 31 * result + parents.contentHashCode()
         result = 31 * result + children.contentHashCode()
+        result = 31 * result + nodeCount
         return result
     }
 
@@ -127,5 +141,5 @@ public data class TaskSpec(
         "TaskSpec(id=$id, submissionTime=$submissionTime, duration=$duration, cpuCoreCount=$cpuCoreCount, " +
             "cpuCapacity=$cpuCapacity, memory=$memory, fragments=$fragments, gpuCoreCount=$gpuCoreCount, " +
             "gpuCapacity=$gpuCapacity, gpuMemory=$gpuMemory, deferrable=$deferrable, deadline=$deadline, " +
-            "parents=${parents.contentToString()}, children=${children.contentToString()})"
+            "parents=${parents.contentToString()}, children=${children.contentToString()}, nodeCount=$nodeCount)"
 }

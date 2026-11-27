@@ -55,9 +55,13 @@ import kotlin.reflect.KClass
  * - [PrimitiveType] (e.g. [INT32], [DOUBLE] etc.)
  * - [LogicalTypeAnnotation] (e.g. TIMESTAMP, etc.)
  *
+ * The field can also be a list of primitive values, in the standard three-level LIST structure that
+ * `Types.optionalList().requiredElement(INT32).named("ids")` builds.
+ *
  * @param[getValue]
  * Retrieves the value to be exported from the [Exportable] of [T] passed as param.
- * The value returned needs to match the expected [PrimitiveType] defined in the field.
+ * The value returned needs to match the expected [PrimitiveType] defined in the field, or be a [List] of such values
+ * for a list field.
  *
  * A second type parameter could have been added to the class to enforce the correct type at compile time,
  * however it would have added too much complexity to the interface. `ExportColumn<Exportable>` -> `ExportColumn<Exportable, *>`
@@ -90,9 +94,23 @@ public class ExportColumn<T : Exportable>
         public val name: String by lazy { field.name }
 
         /**
-         * The primitive type of the field (e.g. INT32).
+         * Whether the field is a list of values, rather than a single value.
          */
-        public val primitiveTypeName: PrimitiveTypeName by lazy { field.asPrimitiveType().primitiveTypeName }
+        public val isList: Boolean by lazy {
+            !field.isPrimitive && field.logicalTypeAnnotation is LogicalTypeAnnotation.ListLogicalTypeAnnotation
+        }
+
+        /**
+         * The field that holds a value: the field itself, or the element field of a list.
+         */
+        internal val valueField: PrimitiveType by lazy {
+            if (isList) field.asGroupType().getType(0).asGroupType().getType(0).asPrimitiveType() else field.asPrimitiveType()
+        }
+
+        /**
+         * The primitive type of the values of the field (e.g. INT32), for a list the type of its elements.
+         */
+        public val primitiveTypeName: PrimitiveTypeName by lazy { valueField.primitiveTypeName }
 
         init {
             if (register) {

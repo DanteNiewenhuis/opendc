@@ -27,6 +27,6 @@ import java.time.Duration
 internal class FragmentParquetSchema(
     val id: Int,
     val duration: Duration,
-    val cpuUsage: Double,
-    val gpuUsage: Double,
+    val cpuUsage: ArrayList<Double>,
+    val gpuUsage: ArrayList<Double>,
 )

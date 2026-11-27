@@ -26,9 +26,18 @@ import org.opendc.simulator.compute.task.TaskState
 import org.opendc.trace.parquet.exporter.Exportable
 import java.time.Instant
 
+/**
+ * A sample of a task. A task with several nodes has one sample, and its resource values (usage, demand and the times)
+ * are the totals over its nodes.
+ *
+ * @property hostId The host of the first node of the task, or of its last placement once it left its hosts. The same
+ *   as the first of [hostIds]; kept for readers that expect a single host.
+ * @property hostIds The host of each node of the task, or of its last placement once it left its hosts.
+ */
 public data class TaskSample(
     public val taskId: Int = -1,
     public val hostId: Int? = null,
+    public val hostIds: List<Int>? = null,
     public val timestamp: Instant = Instant.MIN,
     public val numFailures: Int = -1,
     public val numPauses: Int = -1,

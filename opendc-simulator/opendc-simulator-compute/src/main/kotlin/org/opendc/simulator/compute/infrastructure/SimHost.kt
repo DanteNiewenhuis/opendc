@@ -242,15 +242,18 @@ public class SimHost(
     // ==================================================================================
 
     public fun canFit(task: SimTask): Boolean {
+        // A distributed task gets the whole host: it only fits on an empty host, and no task fits next to it
+        val hasRoom = if (task.nodeCount > 1) isEmpty() else !isExclusive
         val sufficientMemory = availableMemory >= task.memorySize
         val enoughCpus = model.coreCount >= task.cpuCoreCount
         val canFit = simMachine.canFit(task.toMachineModel())
 
-        return sufficientMemory && enoughCpus && canFit
+        return hasRoom && sufficientMemory && enoughCpus && canFit
     }
 
     /**
-     * Place [task] on this host and start running it on the machine.
+     * Place [task] on this host and reserve its capacity. The task starts running once it is spawned on the host of
+     * every node ([SimTask.startRun]).
      */
     public fun spawn(task: SimTask) {
         require(canFit(task)) { "Task does not fit" }
@@ -259,10 +262,8 @@ public class SimHost(
             taskStateCounts[task.state.ordinal]++
         }
 
-        // Reserve before starting, so a task that stops immediately is released in [delete]
+        // Reserve before the task starts, so a task that stops immediately is released in [delete]
         reserve(task)
-
-        task.startRun(this)
     }
 
     public fun delete(task: SimTask) {
@@ -271,9 +272,7 @@ public class SimHost(
         }
         taskStateCounts[task.state.ordinal]--
 
-        task.host = null
-        // Detach the machine, so a callback from it that arrives later is ignored by the task
-        task.virtualMachine = null
+        task.clearPlacement()
 
         release(task)
     }
@@ -281,6 +280,12 @@ public class SimHost(
     public fun isEmpty(): Boolean {
         return tasks.isEmpty()
     }
+
+    /**
+     * Whether a distributed task runs on this host. It has the host to itself, so no other task fits ([canFit]).
+     */
+    public val isExclusive: Boolean
+        get() = tasks.size == 1 && tasks.first().nodeCount > 1
 
     /**
      * The tasks placed on this host, in the order they were spawned.
@@ -373,14 +378,23 @@ public class SimHost(
     }
 
     /**
-     * Whether [task] is running on this host. This is cheaper than looking it up in [tasks], which the exporters do for
-     * every task at every sample: a task on this host has it as its host and has a virtual machine, and [delete] clears
-     * both.
+     * Whether node [node] of [task] is running on this host. This is cheaper than looking the task up in [tasks], which
+     * the exporters do for every task at every sample: a task on this host has it as the host of the node and has a
+     * virtual cluster, and [delete] clears both.
      */
-    private fun hasTask(task: SimTask): Boolean = task.host === this && task.virtualMachine != null
+    private fun runsNode(
+        task: SimTask,
+        node: Int,
+    ): Boolean = task.hosts?.getOrNull(node) === this && task.virtualCluster != null
 
-    public fun getSystemStats(task: SimTask): GuestSystemStats? {
-        if (!hasTask(task)) {
+    /**
+     * The statistics of node [node] of [task], or `null` if that node is not running on this host.
+     */
+    public fun getSystemStats(
+        task: SimTask,
+        node: Int,
+    ): GuestSystemStats? {
+        if (!runsNode(task, node)) {
             return null
         }
 
@@ -407,12 +421,18 @@ public class SimHost(
         )
     }
 
-    public fun getCpuStats(task: SimTask): GuestCpuStats? {
-        if (!hasTask(task)) {
+    /**
+     * The CPU statistics of node [node] of [task], or `null` if that node is not running on this host.
+     */
+    public fun getCpuStats(
+        task: SimTask,
+        node: Int,
+    ): GuestCpuStats? {
+        if (!runsNode(task, node)) {
             return null
         }
 
-        val virtualMachine = task.virtualMachine!!
+        val virtualMachine = task.virtualCluster!!.virtualMachines[node]
         virtualMachine.updateCounters(clock.millis())
         val counters = virtualMachine.cpuPerformanceCounters
 
@@ -451,12 +471,18 @@ public class SimHost(
         return gpuStats
     }
 
-    public fun getGpuStats(task: SimTask): GuestGpuStats? {
-        if (!hasTask(task)) {
+    /**
+     * The GPU statistics of node [node] of [task], or `null` if that node is not running on this host or has no GPU.
+     */
+    public fun getGpuStats(
+        task: SimTask,
+        node: Int,
+    ): GuestGpuStats? {
+        if (!runsNode(task, node)) {
             return null
         }
 
-        val virtualMachine = task.virtualMachine!!
+        val virtualMachine = task.virtualCluster!!.virtualMachines[node]
         val counters = virtualMachine.gpuPerformanceCounters ?: return null
         virtualMachine.updateCounters(clock.millis())
         val gpuLimit = simMachine.gpus?.firstOrNull()?.gpuModel?.totalCoreCapacity ?: 0.0

@@ -40,6 +40,8 @@ import org.opendc.sdk.model.carbon.TraceBasedCarbonSpec
 import org.opendc.sdk.model.checkpoint.CheckpointModelSpec
 import org.opendc.sdk.model.dsl.experiment
 import org.opendc.sdk.model.dsl.filterScheduler
+import org.opendc.sdk.model.dsl.ghz
+import org.opendc.sdk.model.dsl.mhz
 import org.opendc.sdk.model.dsl.minutes
 import org.opendc.sdk.model.dsl.ms
 import org.opendc.sdk.model.dsl.prefabScheduler
@@ -117,7 +119,10 @@ import org.opendc.sdk.model.topology.SqrtPowerModelSpec
 import org.opendc.sdk.model.topology.SquarePowerModelSpec
 import org.opendc.sdk.model.topology.TopologySpec
 import org.opendc.sdk.model.topology.VirtualizationOverheadSpec
+import org.opendc.sdk.model.validTask
+import org.opendc.sdk.model.workload.InlineWorkloadSpec
 import org.opendc.sdk.model.workload.ScalingPolicySpec
+import org.opendc.sdk.model.workload.TaskFragmentSpec
 import org.opendc.sdk.model.workload.TraceWorkloadSpec
 import org.opendc.sdk.model.workload.WorkloadSpec
 import java.time.Instant
@@ -366,6 +371,23 @@ class RoundTripTest {
                     deferAll = true,
                 ),
                 sampleWorkload,
+                // A task with two nodes, whose nodes demand different amounts
+                InlineWorkloadSpec(
+                    listOf(
+                        validTask.copy(
+                            nodeCount = 2,
+                            fragments =
+                                listOf(
+                                    TaskFragmentSpec(
+                                        duration = 10.minutes,
+                                        cpuUsage = 1.ghz,
+                                        cpuUsages = listOf(1.ghz, 2.ghz),
+                                        gpuUsages = listOf(500.mhz, 1.ghz),
+                                    ),
+                                ),
+                        ),
+                    ),
+                ),
             )
         return workloads.map { workload ->
             dynamicTest(workload::class.simpleName ?: "workload") { assertEquals(workload, roundTrip<WorkloadSpec>(workload)) }

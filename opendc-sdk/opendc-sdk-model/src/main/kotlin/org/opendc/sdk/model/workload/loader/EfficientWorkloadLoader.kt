@@ -27,6 +27,7 @@ import org.opendc.common.units.DataSize
 import org.opendc.common.units.Frequency
 import org.opendc.common.units.TimeDelta
 import org.opendc.common.units.Timestamp
+import org.opendc.common.utils.ifNaN
 import org.opendc.simulator.compute.task.SimTask
 import org.opendc.simulator.compute.workload.Workload
 import org.opendc.simulator.compute.workload.trace.TraceWorkload
@@ -49,6 +50,7 @@ import org.opendc.trace.conv.TASK_GPU_CAPACITY
 import org.opendc.trace.conv.TASK_GPU_COUNT
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.conv.TASK_MEM_CAPACITY
+import org.opendc.trace.conv.TASK_NODE_COUNT
 import org.opendc.trace.conv.TASK_NUM_FRAGMENTS
 import org.opendc.trace.conv.TASK_PARENTS
 import org.opendc.trace.conv.TASK_SUBMISSION_TIME
@@ -87,42 +89,41 @@ public class EfficientWorkloadLoader(
     private fun getWorkload(
         fragmentReader: TableReader,
         taskId: Int,
+        nodeCount: Int,
         numFragments: Int,
     ): Workload {
         val idCol = fragmentReader.resolve(TASK_ID)
         val durationCol = fragmentReader.resolve(FRAGMENT_DURATION)
-        val usageCol = fragmentReader.resolve(FRAGMENT_CPU_USAGE)
-        val resourceGpuCapacityCol = fragmentReader.resolve(FRAGMENT_GPU_USAGE)
+        val cpuUsageCol = fragmentReader.resolve(FRAGMENT_CPU_USAGE)
+        val gpuUsageCol = fragmentReader.resolve(FRAGMENT_GPU_USAGE)
 
-        val builder = Builder(checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, taskId, numFragments)
+        val builder =
+            Builder(checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, taskId, nodeCount, numFragments)
 
-        try {
-            while (true) {
-                val fragmentId = fragmentReader.getInt(idCol)
-                if (fragmentId != taskId) {
-                    break
+        while (true) {
+            val fragmentId =
+                try {
+                    fragmentReader.getInt(idCol)
+                } catch (e: IllegalStateException) {
+                    break // The reader has no current row after the last fragment of the trace
                 }
 
-                val durationMs = fragmentReader.getDuration(durationCol)!!
-                val cpuUsage = fragmentReader.getDouble(usageCol)
-                val gpuUsage =
-                    if (fragmentReader.getDouble(
-                            resourceGpuCapacityCol,
-                        ).isNaN()
-                    ) {
-                        0.0
-                    } else {
-                        fragmentReader.getDouble(resourceGpuCapacityCol) // Default to 0 if not present
-                    }
-                val gpuMemory = 0 // Default to 0 if not present
-
-                builder.add(durationMs, cpuUsage, gpuUsage, gpuMemory)
-                fragmentReader.nextRow()
+            if (fragmentId != taskId) {
+                break
             }
-            return builder.build()
-        } catch (e: Exception) {
-            return builder.build()
+
+            val durationMs = fragmentReader.getDuration(durationCol)!!
+
+            val cpuUsages = fragmentReader.getList(cpuUsageCol, Double::class.java)!!.toDoubleArray()
+            val gpuUsageList = fragmentReader.getList(gpuUsageCol, Double::class.java).orEmpty()
+            val gpuUsages = DoubleArray(gpuUsageList.size) { gpuUsageList[it] ifNaN 0.0 } // Empty if not present
+            val gpuMemory = 0 // Default to 0 if not present
+
+            builder.add(durationMs, cpuUsages, gpuUsages, gpuMemory)
+            fragmentReader.nextRow()
         }
+
+        return builder.build()
     }
 
     /**
@@ -139,6 +140,7 @@ public class EfficientWorkloadLoader(
         val cpuCountCol = taskReader.resolve(TASK_CPU_COUNT)
         val cpuCapacityCol = taskReader.resolve(TASK_CPU_CAPACITY)
         val memCol = taskReader.resolve(TASK_MEM_CAPACITY)
+        val nodeCountCol = taskReader.resolve(TASK_NODE_COUNT)
         val gpuCapacityCol = taskReader.resolve(TASK_GPU_CAPACITY) // Assuming GPU capacity is also present
         val gpuCoreCountCol = taskReader.resolve(TASK_GPU_COUNT) // Assuming GPU cores are also present
         val parentsCol = taskReader.resolve(TASK_PARENTS)
@@ -158,15 +160,8 @@ public class EfficientWorkloadLoader(
                 val cpuCoreCount = taskReader.getInt(cpuCountCol)
                 val cpuCapacity = taskReader.getDouble(cpuCapacityCol)
                 val memUsage = taskReader.getDouble(memCol)
-                val gpuCapacity =
-                    if (taskReader.getDouble(
-                            gpuCapacityCol,
-                        ).isNaN()
-                    ) {
-                        0.0
-                    } else {
-                        taskReader.getDouble(gpuCapacityCol) // Default to 0 if not present
-                    }
+                val nodeCount = taskReader.getInt(nodeCountCol)
+                val gpuCapacity = taskReader.getDouble(gpuCapacityCol) ifNaN 0.0 // Default to 0 if not present
                 val gpuCoreCount = taskReader.getInt(gpuCoreCountCol) // Default to 0 if not present
                 val gpuMemory = 0 // currently not implemented
 
@@ -190,7 +185,7 @@ public class EfficientWorkloadLoader(
                 }
 
                 // Get Workload
-                val workload = getWorkload(fragmentReader, id, numFragments)
+                val workload = getWorkload(fragmentReader, id, nodeCount, numFragments)
 
                 if (workload.length == 0) {
                     logger.warn("Task $id does not have any fragments. Make sure your trace is properly ordered.")
@@ -213,6 +208,7 @@ public class EfficientWorkloadLoader(
                         Timestamp.ofEpochMs(deadline),
                         parentsOutput,
                         childrenOutput,
+                        nodeCount,
                     ),
                 )
             }
@@ -255,6 +251,7 @@ public class EfficientWorkloadLoader(
         checkpointIntervalScaling: Double,
         scalingPolicy: ScalingPolicy,
         taskId: Int,
+        nodeCount: Int,
         numFragments: Int,
     ) {
         /**
@@ -267,6 +264,7 @@ public class EfficientWorkloadLoader(
                 checkpointIntervalScaling,
                 scalingPolicy,
                 taskId,
+                nodeCount,
                 numFragments,
             )
 
@@ -274,22 +272,22 @@ public class EfficientWorkloadLoader(
          * Add a fragment to the trace.
          *
          * @param duration The duration of the fragment (in epoch millis).
-         * @param cpuUsage CPU usage of this fragment.
-         * @param gpuUsage GPU usage of this fragment.
+         * @param cpuUsages CPU usage of each node during this fragment.
+         * @param gpuUsages GPU usage of each node during this fragment, or empty if no GPU is used.
          * @param gpuMemoryUsage GPU memory usage of this fragment.
          *
          * TODO:
          */
         fun add(
             duration: Duration,
-            cpuUsage: Double,
-            gpuUsage: Double = 0.0,
+            cpuUsages: DoubleArray,
+            gpuUsages: DoubleArray,
             gpuMemoryUsage: Int = 0,
         ) {
             if (duration == Duration.ofMillis(0)) {
                 return
             }
-            builder.add(duration.toMillis(), cpuUsage, gpuUsage, gpuMemoryUsage)
+            builder.add(duration.toMillis(), cpuUsages, gpuUsages, gpuMemoryUsage)
         }
 
         /**

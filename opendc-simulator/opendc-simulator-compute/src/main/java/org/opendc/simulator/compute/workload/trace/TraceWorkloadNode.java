@@ -22,54 +22,67 @@
 
 package org.opendc.simulator.compute.workload.trace;
 
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.opendc.simulator.compute.workload.VirtualCluster;
 import org.opendc.simulator.compute.workload.VirtualMachineNode;
 import org.opendc.simulator.compute.workload.WorkloadNode;
 import org.opendc.simulator.compute.workload.trace.scaling.ScalingPolicy;
 import org.opendc.simulator.core.ResourceType;
+import org.opendc.simulator.flow.engine.FlowEngine;
 import org.opendc.simulator.flow.graph.FlowConsumer;
 import org.opendc.simulator.flow.graph.FlowEdge;
-import org.opendc.simulator.flow.graph.FlowNode;
-import org.opendc.simulator.flow.graph.FlowSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
+/**
+ * Runs a {@link TraceWorkload} on the virtual machines of a {@link VirtualCluster}, node {@code n} of the workload on
+ * virtual machine {@code n}.
+ * <p>
+ * The nodes run in lockstep: they all run the same fragment, and the next fragment starts when every node has finished
+ * the current one. A node that finishes early keeps its demand until then.
+ * <p>
+ * The edges to the virtual machine of node {@code n} carry {@code n} as their supplier index.
+ */
 public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
-    private static final Logger LOGGER = LoggerFactory.getLogger(TraceWorkloadNode.class);
-
     // Cached so ordinal -> ResourceType lookups don't repeatedly clone the array via ResourceType.values()
     private static final ResourceType[] RESOURCE_TYPES = ResourceType.values();
 
+    private final VirtualCluster cluster;
     private TraceWorkload workload;
+    private final int nodeCount;
     private int fragmentIndex;
-    private TraceFragment currentFragment;
+
+    // The fragment each node is running, or null once the workload is stopped
+    private TraceFragment[] currentFragments;
     private long startOfFragment;
 
-    // The ordinals of the ResourceTypes actually used by this workload's fragments, and the edges to the components
+    // The ordinals of the ResourceTypes actually used by this workload's fragments
     private final int[] usedResourceTypesOrdinals;
-    private final FlowEdge[] machineResourceEdges = new FlowEdge[ResourceType.values().length];
+
+    // The state of each node, indexed [node][resource type ordinal]
+
+    // The edges to the virtual machine of each node
+    private final FlowEdge[][] machineResourceEdges;
 
     // the currently supplied resources
-    private final double[] resourcesSupplied = new double[ResourceType.values().length];
+    private final double[][] resourcesSupplied;
 
     // The demands per resource type
-    private final double[] resourcesDemand = new double[ResourceType.values().length];
+    private final double[][] resourcesDemand;
 
     // The remaining work of the current fragment per resource type (depends on the scaling policy)
-    private final double[] remainingWork = new double[ResourceType.values().length];
+    private final double[][] remainingWork;
 
     // The remaining time for each resource type
-    private final long[] remainingTime = new long[ResourceType.values().length];
+    private final long[][] remainingTime;
 
-    // Finished resources for the current fragment (Only relevant when multiple resource types are used)
-    private final boolean[] resourceFinished = new boolean[ResourceType.values().length];
+    // Finished resources for the current fragment
+    private final boolean[][] resourceFinished;
 
-    // The total remaining work of the fragment across all resources, used to determine the end of the
-    // fragment
-    private double totalRemainingWork = 0.0;
+    // The total remaining work of the current fragment of each node across its resources, used to determine the end of
+    // the fragment
+    private final double[] totalRemainingWork;
 
     private final long checkpointDuration;
     private boolean makingSnapshot = false;
@@ -89,21 +102,6 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         return this.workload;
     }
 
-    @Override
-    public long getCheckpointInterval() {
-        return 0;
-    }
-
-    @Override
-    public long getCheckpointDuration() {
-        return 0;
-    }
-
-    @Override
-    public double getCheckpointIntervalScaling() {
-        return 0;
-    }
-
     public long getFailureDelay() {
         return this.workload.failureDelay;
     }
@@ -116,32 +114,57 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
     // Constructors
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-    public TraceWorkloadNode(FlowSupplier supplier, TraceWorkload workload) {
-        super(((FlowNode) supplier).getEngine());
+    /**
+     * Start {@code workload} as the running step of {@code cluster}, each node on its own virtual machine.
+     *
+     * @throws IllegalArgumentException if the cluster does not have a virtual machine for each node of the workload.
+     */
+    public TraceWorkloadNode(VirtualCluster cluster, TraceWorkload workload) {
+        super(engineOf(cluster, workload));
 
+        this.cluster = cluster;
         this.workload = workload;
+        this.nodeCount = workload.getNodeCount();
         this.checkpointDuration = workload.checkpointDuration();
         this.scalingPolicy = workload.getScalingPolicy();
         this.taskId = workload.getTaskId();
 
-        new FlowEdge(this, supplier);
+        int typeCount = RESOURCE_TYPES.length;
+        this.machineResourceEdges = new FlowEdge[this.nodeCount][typeCount];
+        this.resourcesSupplied = new double[this.nodeCount][typeCount];
+        this.resourcesDemand = new double[this.nodeCount][typeCount];
+        this.remainingWork = new double[this.nodeCount][typeCount];
+        this.remainingTime = new long[this.nodeCount][typeCount];
+        this.resourceFinished = new boolean[this.nodeCount][typeCount];
+        this.totalRemainingWork = new double[this.nodeCount];
+
+        // One edge to each resource type the virtual machine provides, also the ones the workload does not use
+        VirtualMachineNode[] virtualMachines = cluster.getVirtualMachines();
+        for (int node = 0; node < this.nodeCount; node++) {
+            for (ResourceType resourceType : virtualMachines[node].getUsedResourceTypes()) {
+                new FlowEdge(this, virtualMachines[node], resourceType, -1, node);
+            }
+        }
 
         // The resources required are those used by the fragments, not those provided by the VM
         this.usedResourceTypesOrdinals = trueIndices(workload.getUsedResourceTypes());
 
         this.startOfFragment = this.clock.millis();
         this.fragmentIndex = workload.getStartingIndex();
-        this.currentFragment = workload.getFragment(this.fragmentIndex);
-        this.startFragment(this.currentFragment);
+        this.startFragment(this.getFragments(this.fragmentIndex));
     }
 
-    // Needed if workload not started by VM
-    public TraceWorkloadNode(List<FlowSupplier> resourceSuppliers, TraceWorkload workload) {
-        // same engine for all suppliers
-        super(((FlowNode) resourceSuppliers.getFirst()).getEngine());
-
-        throw new UnsupportedOperationException(
-                "It is currently not possible to run a Task directly on a machine without going through a Virtual Machine");
+    /**
+     * Get the engine of {@code cluster}, after checking that it has a virtual machine for each node of
+     * {@code workload}. This runs before the node is registered with the engine.
+     */
+    private static FlowEngine engineOf(VirtualCluster cluster, TraceWorkload workload) {
+        VirtualMachineNode[] virtualMachines = cluster.getVirtualMachines();
+        if (virtualMachines.length != workload.getNodeCount()) {
+            throw new IllegalArgumentException("Task " + workload.getTaskId() + " has " + workload.getNodeCount()
+                    + " nodes, but the cluster has " + virtualMachines.length + " virtual machines");
+        }
+        return virtualMachines[0].getEngine();
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -149,11 +172,25 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
     /**
-     * Check if all resources have finished their work for the current fragment
+     * Check if all resources of all nodes have finished their work for the current fragment
      */
     public boolean getAllResourcesFinished() {
-        for (int ordinal : this.usedResourceTypesOrdinals) {
-            if (!this.resourceFinished[ordinal]) {
+        for (int node = 0; node < this.nodeCount; node++) {
+            for (int ordinal : this.usedResourceTypesOrdinals) {
+                if (!this.resourceFinished[node][ordinal]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Check if every node has finished the current fragment across all its resources
+     */
+    private boolean isFragmentFinished() {
+        for (int node = 0; node < this.nodeCount; node++) {
+            if ((int) this.totalRemainingWork[node] > 0) {
                 return false;
             }
         }
@@ -162,39 +199,46 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
 
     /**
      * Use the ScalingPolicy, time since the last update, demands and supplied resources
-     * to update the remaining work for each resource
+     * to update the remaining work for each resource of each node
      *
      * @param passedTime Time passed since the last update in milliseconds
      */
     private void updateRemainingWork(long passedTime) {
-        for (int ordinal : this.usedResourceTypesOrdinals) {
-            // The amount of work done since last update
-            double finishedWork = this.scalingPolicy.getFinishedWork(
-                    this.resourcesDemand[ordinal], this.resourcesSupplied[ordinal], passedTime);
+        for (int node = 0; node < this.nodeCount; node++) {
+            for (int ordinal : this.usedResourceTypesOrdinals) {
+                // The amount of work done since last update
+                double finishedWork = this.scalingPolicy.getFinishedWork(
+                        this.resourcesDemand[node][ordinal], this.resourcesSupplied[node][ordinal], passedTime);
 
-            this.remainingWork[ordinal] = Math.max(0, this.remainingWork[ordinal] - finishedWork);
+                this.remainingWork[node][ordinal] = Math.max(0, this.remainingWork[node][ordinal] - finishedWork);
 
-            this.totalRemainingWork -= finishedWork;
+                this.totalRemainingWork[node] -= finishedWork;
 
-            if (this.remainingWork[ordinal] <= 0) {
-                this.resourceFinished[ordinal] = true;
+                if (this.remainingWork[node][ordinal] <= 0) {
+                    this.resourceFinished[node][ordinal] = true;
+                }
             }
         }
     }
 
     /**
-     * Update the remaining time for each resource using the ScalingPolicy, remaining work and supplied resources
+     * Update the remaining time for each resource of each node using the ScalingPolicy, remaining work and supplied
+     * resources
      */
     private void updateRemainingTime() {
-        for (int ordinal : this.usedResourceTypesOrdinals) {
-            this.remainingTime[ordinal] = this.scalingPolicy.getRemainingDuration(
-                    this.resourcesDemand[ordinal], this.resourcesSupplied[ordinal], this.remainingWork[ordinal]);
+        for (int node = 0; node < this.nodeCount; node++) {
+            for (int ordinal : this.usedResourceTypesOrdinals) {
+                this.remainingTime[node][ordinal] = this.scalingPolicy.getRemainingDuration(
+                        this.resourcesDemand[node][ordinal],
+                        this.resourcesSupplied[node][ordinal],
+                        this.remainingWork[node][ordinal]);
+            }
         }
     }
 
     /**
      * Get the next update time based on the remaining time of each resource
-     * The next update time is when the fastest resource that is not yet finished will finish
+     * The next update time is when the fastest resource that is not yet finished will finish, on any node
      *
      * @param now Current time in milliseconds
      * @return The next update time in milliseconds
@@ -206,12 +250,14 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
 
         long timeUntilNextUpdate = Long.MAX_VALUE;
 
-        for (int ordinal : this.usedResourceTypesOrdinals) {
-            long remainingTime = this.remainingTime[ordinal];
+        for (int node = 0; node < this.nodeCount; node++) {
+            for (int ordinal : this.usedResourceTypesOrdinals) {
+                long remainingTime = this.remainingTime[node][ordinal];
 
-            // The next update should happen when the fastest resource is done
-            if (!this.resourceFinished[ordinal] && remainingTime < timeUntilNextUpdate) {
-                timeUntilNextUpdate = remainingTime;
+                // The next update should happen when the fastest resource is done
+                if (!this.resourceFinished[node][ordinal] && remainingTime < timeUntilNextUpdate) {
+                    timeUntilNextUpdate = remainingTime;
+                }
             }
         }
 
@@ -223,7 +269,8 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
      * <p>
      * There are three possible scenarios:
      * <ol>
-     *     <li>The fragment is completed across all resources: start the next fragment and call onUpdate again</li>
+     *     <li>The fragment is completed by all nodes across all resources: start the next fragment and call onUpdate
+     *     again</li>
      *     <li>The fragment is not yet completed: push new demands and update remaining time</li>
      *     <li>The workload is completed: stop the workload</li>
      * </ol>
@@ -239,8 +286,7 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         this.updateRemainingWork(passedTime);
         this.updateRemainingTime();
 
-        // If this.totalRemainingWork <= 0, the fragment has been completed across all resources
-        if ((int) this.totalRemainingWork <= 0) {
+        if (this.isFragmentFinished()) {
             this.startNextFragment();
 
             if (this.nodeState == NodeState.CLOSING || this.nodeState == NodeState.CLOSED) {
@@ -253,23 +299,30 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         return getNextUpdateTime(this.startOfFragment);
     }
 
-    public void startFragment(TraceFragment fragment) {
-        this.currentFragment = fragment;
+    /**
+     * Start running {@code fragments}: one fragment for each node.
+     */
+    private void startFragment(TraceFragment[] fragments) {
+        this.currentFragments = fragments;
 
-        // Reset the remaining work for all resources
-        this.totalRemainingWork = 0.0;
+        for (int node = 0; node < this.nodeCount; node++) {
+            TraceFragment fragment = fragments[node];
 
-        // Set the remaining Work of each resource based on the given Fragment.
-        for (int ordinal : this.usedResourceTypesOrdinals) {
-            ResourceType resourceType = RESOURCE_TYPES[ordinal];
-            double demand = fragment.getResourceUsage(resourceType);
+            // Reset the remaining work for all resources
+            this.totalRemainingWork[node] = 0.0;
 
-            this.remainingWork[ordinal] = this.scalingPolicy.getRemainingWork(demand, fragment.duration());
-            this.totalRemainingWork += this.remainingWork[ordinal];
-            this.resourceFinished[ordinal] = false;
+            // Set the remaining Work of each resource based on the given Fragment.
+            for (int ordinal : this.usedResourceTypesOrdinals) {
+                ResourceType resourceType = RESOURCE_TYPES[ordinal];
+                double demand = fragment.getResourceUsage(resourceType);
 
-            if (this.machineResourceEdges[ordinal] != null) {
-                this.pushOutgoingDemand(this.machineResourceEdges[ordinal], demand, resourceType);
+                this.remainingWork[node][ordinal] = this.scalingPolicy.getRemainingWork(demand, fragment.duration());
+                this.totalRemainingWork[node] += this.remainingWork[node][ordinal];
+                this.resourceFinished[node][ordinal] = false;
+
+                if (this.machineResourceEdges[node][ordinal] != null) {
+                    this.pushOutgoingDemand(this.machineResourceEdges[node][ordinal], demand, resourceType);
+                }
             }
         }
 
@@ -277,11 +330,22 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
     }
 
     /**
-     * Get the next fragment to be executed
-     *
-     * @return The next TraceFragment or null if there are no more fragments
+     * Get the fragment at {@code index} of each node.
      */
-    public TraceFragment getNextFragment() {
+    private TraceFragment[] getFragments(int index) {
+        TraceFragment[] fragments = new TraceFragment[this.nodeCount];
+        for (int node = 0; node < this.nodeCount; node++) {
+            fragments[node] = this.workload.getFragment(index, node);
+        }
+        return fragments;
+    }
+
+    /**
+     * Get the next fragments to be executed, one for each node
+     *
+     * @return The next fragment of each node, or null if there are no more fragments
+     */
+    private TraceFragment[] getNextFragments() {
 
         // If the previous fragment was making a snapshot, set makingSnapshot to false.
         // If the previous fragment was a normal fragment, increment fragment index.
@@ -295,26 +359,27 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
             return null;
         }
 
-        return this.workload.getFragment(this.fragmentIndex);
+        return this.getFragments(this.fragmentIndex);
     }
 
     /**
-     * Start the next fragment by resetting the remaining work and pushing new demands to the VM
+     * Start the next fragment by resetting the remaining work and pushing new demands to the VMs
      *
      * If no more fragments are left, stopWorkload is called.
      */
     private void startNextFragment() {
-        TraceFragment nextFragment = this.getNextFragment();
-        if (nextFragment == null) {
+        TraceFragment[] nextFragments = this.getNextFragments();
+        if (nextFragments == null) {
             this.stopWorkload();
             return;
         }
 
-        this.startFragment(nextFragment);
+        this.startFragment(nextFragments);
     }
 
     /**
-     * Stop the workload and clean up resources. All connected edges are notified.
+     * Stop the workload and clean up resources. The edges to all virtual machines are closed. Stopping again does
+     * nothing.
      * <p>
      * stopWorkload can be called in two scenarios:
      * <ol>
@@ -326,6 +391,11 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
      */
     @Override
     public void stopWorkload() {
+        // The workload has already been stopped
+        if (this.workload == null) {
+            return;
+        }
+
         long now = this.clock.millis();
 
         // Time spent working on the current fragment
@@ -335,39 +405,43 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         this.updateRemainingWork(passedTime);
 
         // If the workload is stopped while it still has work left, it is because of a Failure.
-        if (this.totalRemainingWork > 0.0 || this.workload.hasFragmentAt(this.fragmentIndex + 1)) {
+        if (this.hasRemainingWork() || this.workload.hasFragmentAt(this.fragmentIndex + 1)) {
+            // The duration of a fragment is the same for all nodes
             for (int i = this.workload.getStartingIndex(); i < this.fragmentIndex; i++) {
-                this.workload.failureDelay += this.workload.getFragment(i).duration();
+                this.workload.failureDelay += this.workload.getFragment(i, 0).duration();
             }
             this.workload.failureDelay += passedTime;
-        }
-
-        // The workload has already been stopped
-        if (areAllEdgesNull()) {
-            return;
         }
 
         // TODO: Maybe move this to the end
         this.closeNode();
 
-        for (int ordinal : this.usedResourceTypesOrdinals) {
-            this.machineResourceEdges[ordinal] = null;
-            this.resourceFinished[ordinal] = true;
+        for (int node = 0; node < this.nodeCount; node++) {
+            Arrays.fill(this.machineResourceEdges[node], null);
+            Arrays.fill(this.resourceFinished[node], true);
         }
 
         this.workload = null;
-        this.currentFragment = null;
+        this.currentFragments = null;
+
+        this.cluster.onWorkloadStopped(this);
+    }
+
+    /**
+     * Check if any node has work left in the current fragment
+     */
+    private boolean hasRemainingWork() {
+        for (double work : this.totalRemainingWork) {
+            if (work > 0.0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Checkpoint related functionality
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-    /**
-     * TraceWorkloadNode does not make a checkpoint, checkpointing is handled by SimChainWorkload
-     */
-    @Override
-    public void createCheckpointNode() {}
 
     /**
      * Create a snapshot of the current state of the workload
@@ -377,7 +451,7 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
      * Finally, update the snapshot and the remaining fragments.
      * <p>
      * The snapshot contains all remaining fragments, with the current fragment adjusted to only include the remaining
-     * work.
+     * work. Every node then runs a checkpoint fragment at its own maximum demand.
      *
      * @param now Current time in milliseconds
      */
@@ -391,10 +465,13 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         this.updateRemainingTime();
 
         // TODO: Does this line still do anything?
-        long remainingDuration = Arrays.stream(this.remainingTime).max().orElseThrow();
+        long remainingDuration = Arrays.stream(this.remainingTime)
+                .flatMapToLong(Arrays::stream)
+                .max()
+                .orElseThrow();
 
         // If this is the end of the Task, don't make a snapshot
-        if (this.currentFragment == null
+        if (this.currentFragments == null
                 || (remainingDuration <= 0 && !workload.hasFragmentAt(this.fragmentIndex + 1))) {
             return;
         }
@@ -402,26 +479,32 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         // Update the starting index of the workload so it will not rerun the whole workload after a failure
         this.workload.setStartingIndex(this.fragmentIndex);
 
-        // Update the duration of the current fragment so only the remaining time has to be run.
-        this.workload.updateFragment(
-                this.fragmentIndex,
-                remainingDuration,
-                currentFragment.cpuUsage(),
-                currentFragment.gpuUsage(),
-                currentFragment.gpuMemoryUsage());
+        TraceFragment[] snapshotFragments = new TraceFragment[this.nodeCount];
+        for (int node = 0; node < this.nodeCount; node++) {
+            TraceFragment currentFragment = this.currentFragments[node];
 
-        // Add a checkpointing fragment
-        TraceFragment snapshotFragment = new TraceFragment(
-                this.checkpointDuration,
-                this.workload.getMaxCpuDemand(),
-                this.workload.getMaxGpuDemand(),
-                this.workload.getMaxGpuMemoryDemand());
+            // Update the duration of the current fragment so only the remaining time has to be run.
+            this.workload.updateFragment(
+                    this.fragmentIndex,
+                    node,
+                    remainingDuration,
+                    currentFragment.cpuUsage(),
+                    currentFragment.gpuUsage(),
+                    currentFragment.gpuMemoryUsage());
+
+            // Add a checkpointing fragment
+            snapshotFragments[node] = new TraceFragment(
+                    this.checkpointDuration,
+                    this.workload.getMaxCpuDemand(node),
+                    this.workload.getMaxGpuDemand(node),
+                    this.workload.getMaxGpuMemoryDemand());
+        }
 
         // Add delay for bookkeeping
         this.workload.checkpointDelay += this.checkpointDuration;
 
         this.makingSnapshot = true;
-        this.startFragment(snapshotFragment);
+        this.startFragment(snapshotFragments);
 
         // Update the index and start the checkpointing fragment
         // TODO: see if this is still needed
@@ -433,28 +516,29 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
     /**
-     * Handle updates in supply from the Virtual Machine
+     * Handle updates in supply from a Virtual Machine
      *
-     * @param supplierEdge edge to the VM on which this is running
+     * @param supplierEdge edge to the VM of the node
      * @param newSupply The new demand that needs to be sent to the VM
      */
     @Override
     public void handleIncomingSupply(FlowEdge supplierEdge, double newSupply) {
+        int node = supplierEdge.getSupplierIndex();
         ResourceType suppliedResourceType = ResourceType.CPU;
-        if (this.resourcesSupplied[suppliedResourceType.ordinal()] == newSupply) {
+        if (this.resourcesSupplied[node][suppliedResourceType.ordinal()] == newSupply) {
             return;
         }
 
-        this.resourcesSupplied[suppliedResourceType.ordinal()] = newSupply;
+        this.resourcesSupplied[node][suppliedResourceType.ordinal()] = newSupply;
 
         // TODO: Change this to just update deadline
         this.invalidate();
     }
 
     /**
-     * Handle updates in supply from the Virtual Machine
+     * Handle updates in supply from a Virtual Machine
      *
-     * @param supplierEdge edge to the VM on which this is running
+     * @param supplierEdge edge to the VM of the node
      * @param newSupply The new demand that needs to be sent to the VM
      */
     @Override
@@ -464,11 +548,12 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
         if (!this.usesResourceType(resourceType)) {
             return;
         }
-        if (this.resourcesSupplied[resourceType.ordinal()] == newSupply) {
+        int node = supplierEdge.getSupplierIndex();
+        if (this.resourcesSupplied[node][resourceType.ordinal()] == newSupply) {
             return;
         }
 
-        this.resourcesSupplied[resourceType.ordinal()] = newSupply;
+        this.resourcesSupplied[node][resourceType.ordinal()] = newSupply;
 
         long now = this.clock.millis();
         long passedTime = getPassedTime(now);
@@ -497,105 +582,88 @@ public class TraceWorkloadNode extends WorkloadNode implements FlowConsumer {
     }
 
     /**
-     * Push a new CPU demand to the Virtual Machine
+     * Push a new CPU demand to a Virtual Machine
      * This function does not specify the type of resources demanded and thus defaults to CPU
      * TODO: Maybe delete this function because it creates confusion. It also does not have better performance
      *
-     * @param supplierEdge edge to the VM on which this is running
+     * @param supplierEdge edge to the VM of the node
      * @param newDemand The new demand that needs to be sent to the VM
      */
     @Override
     public void pushOutgoingDemand(FlowEdge supplierEdge, double newDemand) {
+        int node = supplierEdge.getSupplierIndex();
         ResourceType demandedResourceType = ResourceType.CPU;
-        if (this.resourcesDemand[demandedResourceType.ordinal()] == newDemand) {
+        if (this.resourcesDemand[node][demandedResourceType.ordinal()] == newDemand) {
             return;
         }
 
-        this.resourcesDemand[demandedResourceType.ordinal()] = newDemand;
-        this.machineResourceEdges[demandedResourceType.ordinal()].pushDemand(newDemand);
+        this.resourcesDemand[node][demandedResourceType.ordinal()] = newDemand;
+        this.machineResourceEdges[node][demandedResourceType.ordinal()].pushDemand(newDemand);
     }
+
     /**
-     * Push a new demand to the Virtual Machine
+     * Push a new demand to a Virtual Machine
      *
-     * @param supplierEdge edge to the VM on which this is running
+     * @param supplierEdge edge to the VM of the node
      * @param newDemand The new demand that needs to be sent to the VM
      */
     @Override
     public void pushOutgoingDemand(FlowEdge supplierEdge, double newDemand, ResourceType resourceType) {
-        if (this.resourcesDemand[resourceType.ordinal()] == newDemand) {
+        int node = supplierEdge.getSupplierIndex();
+        if (this.resourcesDemand[node][resourceType.ordinal()] == newDemand) {
             return;
         }
 
-        this.resourcesDemand[resourceType.ordinal()] = newDemand;
-        this.machineResourceEdges[resourceType.ordinal()].pushDemand(newDemand, false, resourceType);
+        this.resourcesDemand[node][resourceType.ordinal()] = newDemand;
+        this.machineResourceEdges[node][resourceType.ordinal()].pushDemand(newDemand, false, resourceType);
     }
 
     /**
-     * Add the connection to the Virtual Machine
+     * Add a connection to a Virtual Machine
      *
-     * @param supplierEdge edge to the VM on which this is running
+     * @param supplierEdge edge to the VM of the node given by its supplier index
      */
     @Override
     public void addSupplierEdge(FlowEdge supplierEdge) {
-        ResourceType incommingResourceType = supplierEdge.getResourceType();
-
-        if (machineResourceEdges[incommingResourceType.ordinal()] == (supplierEdge)) {
-            return; // Skip if this exact edge is already registered
-        }
-
-        this.machineResourceEdges[incommingResourceType.ordinal()] = supplierEdge;
-        if (supplierEdge.getSupplier() instanceof VirtualMachineNode vm) {
-            for (ResourceType resourceType : vm.getUsedResourceTypes()) {
-                if (resourceType == incommingResourceType || resourceType == ResourceType.AUXILIARY) {
-                    continue;
-                }
-
-                if (this.machineResourceEdges[resourceType.ordinal()] == null) {
-                    new FlowEdge(this, vm, resourceType);
-                }
-            }
-        }
+        int node = supplierEdge.getSupplierIndex();
+        this.machineResourceEdges[node][supplierEdge.getResourceType().ordinal()] = supplierEdge;
     }
 
     /**
-     * Handle the removal of the connection to the Virtual Machine
-     * When the connection to the Virtual Machine is removed, the TraceWorkloadNode is removed
+     * Handle the removal of a connection by a Virtual Machine. Without its virtual machine a node can not run, so the
+     * workload stops.
      *
-     * @param supplierEdge edge to the VM on which this is running
+     * @param supplierEdge edge to the VM of the node given by its supplier index
      */
     @Override
     public void removeSupplierEdge(FlowEdge supplierEdge) {
-        if (areAllEdgesNull()) {
+        FlowEdge[] edges = this.machineResourceEdges[supplierEdge.getSupplierIndex()];
+        int ordinal = supplierEdge.getResourceType().ordinal();
+        if (edges[ordinal] != supplierEdge) {
             return;
         }
 
+        // The edge is already closed, so stopping must not close it again
+        edges[ordinal] = null;
         this.stopWorkload();
     }
 
     /**
      * Get all connected edges to this workload
      *
-     * @return A map of connected edges categorized by their node type.
+     * @return The edges to the virtual machines of all nodes, as consuming edges.
      */
     @Override
     public Map<FlowEdge.NodeType, List<FlowEdge>> getConnectedEdges() {
-        Map<FlowEdge.NodeType, List<FlowEdge>> connectedEdges = new HashMap<>();
-        for (ResourceType resourceType : ResourceType.values()) {
-            if (this.machineResourceEdges[resourceType.ordinal()] != null) {
-                connectedEdges.put(
-                        FlowEdge.NodeType.CONSUMING, List.of(this.machineResourceEdges[resourceType.ordinal()]));
+        List<FlowEdge> edges = new ArrayList<>();
+        for (FlowEdge[] nodeEdges : this.machineResourceEdges) {
+            for (FlowEdge edge : nodeEdges) {
+                if (edge != null) {
+                    edges.add(edge);
+                }
             }
         }
-        return connectedEdges;
-    }
-
-    private boolean areAllEdgesNull() {
-        for (FlowEdge edge : this.machineResourceEdges) {
-            if (edge != null) {
-                return false;
-            }
-        }
-        return true;
+        return Map.of(FlowEdge.NodeType.CONSUMING, edges);
     }
 
     /**

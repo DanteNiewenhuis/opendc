@@ -35,6 +35,7 @@ import org.opendc.trace.conv.TASK_GPU_COUNT
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.conv.TASK_MEM_CAPACITY
 import org.opendc.trace.conv.TASK_NAME
+import org.opendc.trace.conv.TASK_NODE_COUNT
 import org.opendc.trace.conv.TASK_NUM_FRAGMENTS
 import org.opendc.trace.conv.TASK_PARENTS
 import org.opendc.trace.conv.TASK_SUBMISSION_TIME
@@ -80,6 +81,7 @@ internal class TaskTableReader(private val reader: LocalParquetReader<TaskParque
     private val colDeferrable = 11
     private val colDeadline = 12
     private val colNumFragments = 13
+    private val colNodeCount = 14
 
     private val typeParents = TableColumnType.Set(TableColumnType.Int)
     private val typeChildren = TableColumnType.Set(TableColumnType.Int)
@@ -100,12 +102,13 @@ internal class TaskTableReader(private val reader: LocalParquetReader<TaskParque
             TASK_DEFERRABLE -> colDeferrable
             TASK_DEADLINE -> colDeadline
             TASK_NUM_FRAGMENTS -> colNumFragments
+            TASK_NODE_COUNT -> colNodeCount
             else -> -1
         }
     }
 
     override fun isNull(index: Int): Boolean {
-        require(index in 0..colDeadline) { "Invalid column index" }
+        require(index in 0..colNodeCount) { "Invalid column index" }
         val record = checkNotNull(record) { "Reader in invalid state" }
 
         return when (index) {
@@ -130,6 +133,7 @@ internal class TaskTableReader(private val reader: LocalParquetReader<TaskParque
             colCpuCount -> record.cpuCount
             colGpuCount -> record.gpuCount
             colNumFragments -> record.numFragments
+            colNodeCount -> record.nodeCount
             else -> throw IllegalArgumentException("Invalid column")
         }
     }

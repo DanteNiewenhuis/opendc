@@ -27,6 +27,7 @@ import org.opendc.common.units.DataSize
 import org.opendc.common.units.Frequency
 import org.opendc.common.units.TimeDelta
 import org.opendc.common.units.Timestamp
+import org.opendc.common.utils.ifNaN
 import org.opendc.simulator.compute.task.SimTask
 import org.opendc.simulator.compute.workload.trace.TraceWorkload
 import org.opendc.simulator.compute.workload.trace.scaling.NoDelayScaling
@@ -47,6 +48,7 @@ import org.opendc.trace.conv.TASK_GPU_CAPACITY
 import org.opendc.trace.conv.TASK_GPU_COUNT
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.conv.TASK_MEM_CAPACITY
+import org.opendc.trace.conv.TASK_NODE_COUNT
 import org.opendc.trace.conv.TASK_PARENTS
 import org.opendc.trace.conv.TASK_SUBMISSION_TIME
 import java.io.File
@@ -86,8 +88,8 @@ public class ComputeWorkloadLoader(
 
         val idCol = reader.resolve(TASK_ID)
         val durationCol = reader.resolve(FRAGMENT_DURATION)
-        val usageCol = reader.resolve(FRAGMENT_CPU_USAGE)
-        val resourceGpuCapacityCol = reader.resolve(FRAGMENT_GPU_USAGE)
+        val cpuUsageCol = reader.resolve(FRAGMENT_CPU_USAGE)
+        val gpuUsageCol = reader.resolve(FRAGMENT_GPU_USAGE)
 
         val fragments = mutableMapOf<Int, Builder>()
 
@@ -95,23 +97,17 @@ public class ComputeWorkloadLoader(
             while (reader.nextRow()) {
                 val id = reader.getInt(idCol)
                 val durationMs = reader.getDuration(durationCol)!!
-                val cpuUsage = reader.getDouble(usageCol)
-                val gpuUsage =
-                    if (reader.getDouble(
-                            resourceGpuCapacityCol,
-                        ).isNaN()
-                    ) {
-                        0.0
-                    } else {
-                        reader.getDouble(resourceGpuCapacityCol) // Default to 0 if not present
-                    }
+
+                val cpuUsages = reader.getList(cpuUsageCol, Double::class.java)!!.toDoubleArray()
+                val gpuUsageList = reader.getList(gpuUsageCol, Double::class.java).orEmpty()
+                val gpuUsages = DoubleArray(gpuUsageList.size) { gpuUsageList[it] ifNaN 0.0 } // Empty if not present
                 val gpuMemory = 0 // Default to 0 if not present
 
                 val builder =
                     fragments.computeIfAbsent(
                         id,
-                    ) { Builder(checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, id) }
-                builder.add(durationMs, cpuUsage, gpuUsage, gpuMemory)
+                    ) { Builder(checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, id, cpuUsages.size) }
+                builder.add(durationMs, cpuUsages, gpuUsages, gpuMemory)
             }
 
             fragments
@@ -135,6 +131,7 @@ public class ComputeWorkloadLoader(
         val cpuCountCol = reader.resolve(TASK_CPU_COUNT)
         val cpuCapacityCol = reader.resolve(TASK_CPU_CAPACITY)
         val memCol = reader.resolve(TASK_MEM_CAPACITY)
+        val nodeCountCol = reader.resolve(TASK_NODE_COUNT)
         val gpuCapacityCol = reader.resolve(TASK_GPU_CAPACITY) // Assuming GPU capacity is also present
         val gpuCoreCountCol = reader.resolve(TASK_GPU_COUNT) // Assuming GPU cores are also present
         val parentsCol = reader.resolve(TASK_PARENTS)
@@ -157,15 +154,8 @@ public class ComputeWorkloadLoader(
                 val cpuCoreCount = reader.getInt(cpuCountCol)
                 val cpuCapacity = reader.getDouble(cpuCapacityCol)
                 val memUsage = reader.getDouble(memCol)
-                val gpuCapacity =
-                    if (reader.getDouble(
-                            gpuCapacityCol,
-                        ).isNaN()
-                    ) {
-                        0.0
-                    } else {
-                        reader.getDouble(gpuCapacityCol) // Default to 0 if not present// Default to 0 if not present
-                    }
+                val nodeCount = reader.getInt(nodeCountCol)
+                val gpuCapacity = reader.getDouble(gpuCapacityCol) ifNaN 0.0 // Default to 0 if not present
                 val gpuCoreCount = reader.getInt(gpuCoreCountCol) // Default to 0 if not present
                 val gpuMemory = 0 // currently not implemented
 
@@ -182,7 +172,10 @@ public class ComputeWorkloadLoader(
                     deadline = submissionTime + (3 * duration)
                 }
 
-                val builder = fragments.getValue(id) // Get all fragments related to this VM
+                val workload = fragments.getValue(id).build() // Get all fragments related to this VM
+                require(workload.nodeCount == nodeCount) {
+                    "Task $id has $nodeCount node(s), but its fragments have the usage of ${workload.nodeCount}"
+                }
 
                 entries.add(
                     SimTask(
@@ -195,11 +188,12 @@ public class ComputeWorkloadLoader(
                         gpuCoreCount,
                         Frequency.ofMHz(gpuCapacity),
                         DataSize.ofMiB(gpuMemory),
-                        builder.build(),
+                        workload,
                         deferrable,
                         Timestamp.ofEpochMs(deadline),
                         parentsOutput,
                         childrenOutput,
+                        nodeCount,
                     ),
                 )
             }
@@ -245,6 +239,7 @@ public class ComputeWorkloadLoader(
         checkpointIntervalScaling: Double,
         scalingPolicy: ScalingPolicy,
         taskId: Int,
+        nodeCount: Int,
     ) {
         /**
          * The internal builder for the trace.
@@ -256,28 +251,29 @@ public class ComputeWorkloadLoader(
                 checkpointIntervalScaling,
                 scalingPolicy,
                 taskId,
+                nodeCount,
             )
 
         /**
          * Add a fragment to the trace.
          *
          * @param duration The duration of the fragment (in epoch millis).
-         * @param cpuUsage CPU usage of this fragment.
-         * @param gpuUsage GPU usage of this fragment.
+         * @param cpuUsages CPU usage of each node during this fragment.
+         * @param gpuUsages GPU usage of each node during this fragment, or empty if no GPU is used.
          * @param gpuMemoryUsage GPU memory usage of this fragment.
          *
          * TODO:
          */
         fun add(
             duration: Duration,
-            cpuUsage: Double,
-            gpuUsage: Double = 0.0,
+            cpuUsages: DoubleArray,
+            gpuUsages: DoubleArray,
             gpuMemoryUsage: Int = 0,
         ) {
             if (duration == Duration.ofMillis(0)) {
                 return
             }
-            builder.add(duration.toMillis(), cpuUsage, gpuUsage, gpuMemoryUsage)
+            builder.add(duration.toMillis(), cpuUsages, gpuUsages, gpuMemoryUsage)
         }
 
         /**

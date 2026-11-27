@@ -81,7 +81,7 @@ class ExportColumnsTest {
     fun `only the task columns that can be null are optional`() {
         val optional = taskColumns().filter { it.field.isRepetition(Type.Repetition.OPTIONAL) }.map { it.name }.toSet()
 
-        assertEquals(setOf("host_id", "schedule_time", "finish_time"), optional)
+        assertEquals(setOf("host_id", "host_ids", "schedule_time", "finish_time"), optional)
     }
 
     @Test
@@ -92,8 +92,33 @@ class ExportColumnsTest {
         assertAll(
             { assertEquals(1, row.getInteger("task_id", 0)) },
             { assertEquals(0, row.getFieldRepetitionCount("host_id")) { "host_id should be null" } },
+            { assertEquals(0, row.getFieldRepetitionCount("host_ids")) { "host_ids should be null" } },
             { assertEquals(0, row.getFieldRepetitionCount("schedule_time")) { "schedule_time should be null" } },
             { assertEquals(0, row.getFieldRepetitionCount("finish_time")) { "finish_time should be null" } },
+        )
+    }
+
+    @Test
+    fun `a task with several nodes is exported with the host of each node`() {
+        val sample = TaskSample(taskId = 1, timestamp = Instant.EPOCH, hostId = 7, hostIds = listOf(7, 3, 9))
+        val rows =
+            writeAndRead(
+                listOf(sample),
+                listOf(DfltTaskExportColumns.TASK_ID, DfltTaskExportColumns.HOST_ID, DfltTaskExportColumns.HOST_IDS),
+            )
+
+        val row = rows.single()
+        val hostIds = row.getGroup("host_ids", 0)
+        assertAll(
+            { assertEquals(7, row.getInteger("host_id", 0)) },
+            {
+                assertEquals(
+                    listOf(7, 3, 9),
+                    (0 until hostIds.getFieldRepetitionCount("list")).map {
+                        hostIds.getGroup("list", it).getInteger("element", 0)
+                    },
+                )
+            },
         )
     }
 

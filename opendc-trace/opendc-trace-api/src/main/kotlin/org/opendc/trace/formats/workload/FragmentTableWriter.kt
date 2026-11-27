@@ -43,21 +43,22 @@ internal class FragmentTableWriter(private val writer: ParquetWriter<FragmentPar
     private var localIsActive = false
     private var localID: Int = -99
     private var localDuration: Duration = Duration.ZERO
-    private var localCpuUsage: Double = Double.NaN
-    private var localGpuUsage: Double = Double.NaN
+    private var localCpuUsage = ArrayList<Double>()
+    private var localGpuUsage = ArrayList<Double>()
 
     override fun startRow() {
         localIsActive = true
         localID = -99
         localDuration = Duration.ZERO
-        localCpuUsage = Double.NaN
-        localGpuUsage = Double.NaN
+        localCpuUsage = ArrayList()
+        localGpuUsage = ArrayList()
     }
 
     override fun endRow() {
         check(localIsActive) { "No active row" }
         localIsActive = false
 
+        check(localCpuUsage.isNotEmpty()) { "The cpu_usage of a fragment is required" }
         check(lastId != localID) { "Records need to be ordered by (id, timestamp)" }
 
         writer.write(FragmentParquetSchema(localID, localDuration, localCpuUsage, localGpuUsage))
@@ -111,12 +112,7 @@ internal class FragmentTableWriter(private val writer: ParquetWriter<FragmentPar
         index: Int,
         value: Double,
     ) {
-        check(localIsActive) { "No active row" }
-        when (index) {
-            colCpuUsage -> localCpuUsage = value
-            colGpuUsage -> localGpuUsage = value
-            else -> throw IllegalArgumentException("Invalid column or type [index $index]")
-        }
+        throw IllegalArgumentException("Invalid column or type [index $index]")
     }
 
     override fun setString(
@@ -156,7 +152,12 @@ internal class FragmentTableWriter(private val writer: ParquetWriter<FragmentPar
         index: Int,
         value: List<T>,
     ) {
-        throw IllegalArgumentException("Invalid column or type [index $index]")
+        check(localIsActive) { "No active row" }
+        when (index) {
+            colCpuUsage -> localCpuUsage = value.mapTo(ArrayList(value.size)) { it as Double }
+            colGpuUsage -> localGpuUsage = value.mapTo(ArrayList(value.size)) { it as Double }
+            else -> throw IllegalArgumentException("Invalid column or type [index $index]")
+        }
     }
 
     override fun <T> setSet(

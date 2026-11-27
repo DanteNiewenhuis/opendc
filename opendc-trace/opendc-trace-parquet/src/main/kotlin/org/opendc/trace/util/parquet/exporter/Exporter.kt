@@ -121,11 +121,26 @@ public class Exporter<T : Exportable>
             @PublishedApi
             internal fun <T : Exportable> checkColumns(columns: Set<ExportColumn<T>>): Set<ExportColumn<T>> {
                 for (column in columns) {
+                    require(!column.isList || isPrimitiveList(column.field)) {
+                        "List column ${column.name} must have the three-level LIST structure with a primitive element"
+                    }
                     require(column.primitiveTypeName in SUPPORTED_TYPES) {
                         "Parquet primitive type '${column.primitiveTypeName}' of column ${column.name} is not supported"
                     }
                 }
                 return columns
+            }
+
+            /**
+             * Whether [field] is a LIST group whose single repeated group holds a single primitive element.
+             */
+            private fun isPrimitiveList(field: Type): Boolean {
+                val list = field.asGroupType()
+                if (list.fieldCount != 1 || list.getType(0).isPrimitive || !list.getType(0).isRepetition(Type.Repetition.REPEATED)) {
+                    return false
+                }
+                val repeated = list.getType(0).asGroupType()
+                return repeated.fieldCount == 1 && repeated.getType(0).isPrimitive
             }
 
             /**
@@ -168,15 +183,10 @@ public class Exporter<T : Exportable>
                             }
 
                             cons.startField(writer.name, writer.index)
-                            // Numbers are converted, e.g. a Double to the Float of a FLOAT column
-                            when (writer.type) {
-                                INT32 -> cons.addInteger((value as Number).toInt())
-                                INT64 -> cons.addLong((value as Number).toLong())
-                                FLOAT -> cons.addFloat((value as Number).toFloat())
-                                DOUBLE -> cons.addDouble((value as Number).toDouble())
-                                BINARY -> cons.addBinary(value as Binary)
-                                BOOLEAN -> cons.addBoolean(value as Boolean)
-                                else -> error("Parquet primitive type '${writer.type}' is not supported")
+                            if (writer.isList) {
+                                writeList(cons, writer, value as List<*>)
+                            } else {
+                                writeValue(cons, writer.type, value)
                             }
                             cons.endField(writer.name, writer.index)
                         }
@@ -188,6 +198,53 @@ public class Exporter<T : Exportable>
     }
 
 /**
+ * Write [value] as a value of [type]. Numbers are converted, e.g. a Double to the Float of a FLOAT column.
+ */
+private fun writeValue(
+    cons: RecordConsumer,
+    type: PrimitiveTypeName,
+    value: Any,
+) {
+    when (type) {
+        INT32 -> cons.addInteger((value as Number).toInt())
+        INT64 -> cons.addLong((value as Number).toLong())
+        FLOAT -> cons.addFloat((value as Number).toFloat())
+        DOUBLE -> cons.addDouble((value as Number).toDouble())
+        BINARY -> cons.addBinary(value as Binary)
+        BOOLEAN -> cons.addBoolean(value as Boolean)
+        else -> error("Parquet primitive type '$type' is not supported")
+    }
+}
+
+/**
+ * Write [values] as the content of the list column of [writer]: its repeated group, with one element in each repetition.
+ * An empty list has no repetitions.
+ */
+private fun writeList(
+    cons: RecordConsumer,
+    writer: ColumnWriter<*>,
+    values: List<*>,
+) {
+    cons.startGroup()
+    if (values.isNotEmpty()) {
+        cons.startField(writer.repeatedName, 0)
+        for (value in values) {
+            cons.startGroup()
+            if (value == null) {
+                check(writer.isElementOptional) { "trying to insert null element in list column ${writer.name}" }
+            } else {
+                cons.startField(writer.elementName, 0)
+                writeValue(cons, writer.type, value)
+                cons.endField(writer.elementName, 0)
+            }
+            cons.endGroup()
+        }
+        cons.endField(writer.repeatedName, 0)
+    }
+    cons.endGroup()
+}
+
+/**
  * A column of an [Exporter], with what is needed to write one of its values looked up once rather than per value.
  *
  * @param index The index of the column in the schema.
@@ -197,6 +254,12 @@ private class ColumnWriter<T : Exportable>(column: ExportColumn<T>, val index: I
     val type: PrimitiveTypeName = column.primitiveTypeName
     val isOptional: Boolean = column.field.isRepetition(Type.Repetition.OPTIONAL)
     val getValue: (T) -> Any? = column.getValue
+
+    // For a list column: the names of its repeated group and of the element in it, and whether an element can be null
+    val isList: Boolean = column.isList
+    val repeatedName: String = if (isList) column.field.asGroupType().getType(0).name else ""
+    val elementName: String = column.valueField.name
+    val isElementOptional: Boolean = column.valueField.isRepetition(Type.Repetition.OPTIONAL)
 }
 
 /**

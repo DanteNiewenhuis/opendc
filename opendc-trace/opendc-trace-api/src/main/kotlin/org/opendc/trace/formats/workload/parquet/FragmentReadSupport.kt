@@ -27,10 +27,12 @@ import org.apache.parquet.hadoop.api.InitContext
 import org.apache.parquet.hadoop.api.ReadSupport
 import org.apache.parquet.io.api.RecordMaterializer
 import org.apache.parquet.schema.MessageType
+import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
 import org.opendc.trace.TableColumn
 import org.opendc.trace.conv.FRAGMENT_CPU_USAGE
 import org.opendc.trace.conv.FRAGMENT_DURATION
+import org.opendc.trace.conv.FRAGMENT_GPU_USAGE
 import org.opendc.trace.conv.TASK_ID
 
 /**
@@ -46,28 +48,43 @@ internal class FragmentReadSupport(private val projection: List<String>?) : Read
             "duration" to FRAGMENT_DURATION,
             "cpuUsage" to FRAGMENT_CPU_USAGE,
             "cpu_usage" to FRAGMENT_CPU_USAGE,
+            "gpuUsage" to FRAGMENT_GPU_USAGE,
+            "gpu_usage" to FRAGMENT_GPU_USAGE,
         )
 
     override fun init(context: InitContext): ReadContext {
+        val fileSchema = context.fileSchema
+
+        // Traces older than v7 store a single usage per fragment instead of a list with the usage of each node
+        val isScalarUsage = fileSchema.containsField("cpu_usage") && fileSchema.getType("cpu_usage").isPrimitive
+        val schema = if (isScalarUsage) FRAGMENT_SCHEMA_v2 else FRAGMENT_SCHEMA
+
         val projectedSchema =
             if (projection != null) {
                 Types.buildMessage()
                     .apply {
                         val projectionSet = projection.toSet()
 
-                        for (field in FRAGMENT_SCHEMA.fields) {
+                        for (field in schema.fields) {
                             val col = fieldMap[field.name] ?: continue
                             if (col in projectionSet) {
                                 addField(field)
                             }
                         }
                     }
-                    .named(FRAGMENT_SCHEMA.name)
+                    .named(schema.name)
             } else {
-                FRAGMENT_SCHEMA
+                schema
             }
 
-        return ReadContext(projectedSchema)
+        // Parquet does not report required columns that are missing from the file
+        for (field in projectedSchema.fields) {
+            require(!field.isRepetition(Type.Repetition.REQUIRED) || fileSchema.containsField(field.name)) {
+                "The fragments do not contain the required column ${field.name}"
+            }
+        }
+
+        return ReadContext(projectedSchema.withElementNamesOf(fileSchema))
     }
 
     override fun prepareForRead(

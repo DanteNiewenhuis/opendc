@@ -51,6 +51,9 @@ class TestMetricExporter : MetricExporter, TaskListener {
     var taskFailureDelay = mutableMapOf<Int, ArrayList<Long>>()
     var taskCheckpointDelay = mutableMapOf<Int, ArrayList<Long>>()
 
+    var taskNumFailures = mutableMapOf<Int, ArrayList<Int>>()
+    var taskNumPauses = mutableMapOf<Int, ArrayList<Int>>()
+
     /**
      * Record the samples of a task at the changes of its state only when it finishes, so that the values of a task are
      * recorded once per export interval while it runs, and once at its end.
@@ -78,6 +81,9 @@ class TestMetricExporter : MetricExporter, TaskListener {
             taskFailureDelay[taskName] = arrayListOf(reader.failureDelay)
             taskCheckpointDelay[taskName] = arrayListOf(reader.checkpointDelay)
         }
+        taskNumFailures.getOrPut(taskName) { ArrayList() }.add(reader.numFailures)
+        taskNumPauses.getOrPut(taskName) { ArrayList() }.add(reader.numPauses)
+
         if (taskName in taskGpuDemands) {
             taskGpuDemands[taskName]?.add(reader.gpuDemand)
             taskGpuSupplied[taskName]?.add(reader.gpuUsage)

@@ -128,20 +128,23 @@ class WorkloadLoaderTest {
         other: TraceWorkload,
         taskId: Int,
     ) {
+        assertEquals(workload.nodeCount, other.nodeCount, "node count mismatch for task $taskId")
         assertEquals(workload.length, other.length, "fragment count mismatch for task $taskId")
 
-        for (i in 0 until workload.length) {
-            val fragment = workload.getFragment(i)
-            val otherFragment = other.getFragment(i)
+        for (node in 0 until workload.nodeCount) {
+            for (i in 0 until workload.length) {
+                val fragment = workload.getFragment(i, node)
+                val otherFragment = other.getFragment(i, node)
 
-            assertEquals(fragment.duration(), otherFragment.duration(), "fragment $i duration mismatch for task $taskId")
-            assertEquals(fragment.cpuUsage(), otherFragment.cpuUsage(), "fragment $i cpuUsage mismatch for task $taskId")
-            assertEquals(fragment.gpuUsage(), otherFragment.gpuUsage(), "fragment $i gpuUsage mismatch for task $taskId")
-            assertEquals(
-                fragment.gpuMemoryUsage(),
-                otherFragment.gpuMemoryUsage(),
-                "fragment $i gpuMemoryUsage mismatch for task $taskId",
-            )
+                assertEquals(fragment.duration(), otherFragment.duration(), "fragment $i duration mismatch for task $taskId")
+                assertEquals(fragment.cpuUsage(), otherFragment.cpuUsage(), "fragment $i cpuUsage mismatch for task $taskId")
+                assertEquals(fragment.gpuUsage(), otherFragment.gpuUsage(), "fragment $i gpuUsage mismatch for task $taskId")
+                assertEquals(
+                    fragment.gpuMemoryUsage(),
+                    otherFragment.gpuMemoryUsage(),
+                    "fragment $i gpuMemoryUsage mismatch for task $taskId",
+                )
+            }
         }
     }
 }

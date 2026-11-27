@@ -36,7 +36,7 @@ import org.opendc.simulator.compute.models.GpuModel;
 import org.opendc.simulator.compute.models.MachineModel;
 import org.opendc.simulator.compute.power.PowerModel;
 import org.opendc.simulator.compute.power.PsuNode;
-import org.opendc.simulator.compute.workload.ChainWorkload;
+import org.opendc.simulator.compute.workload.VirtualCluster;
 import org.opendc.simulator.compute.workload.VirtualMachineNode;
 import org.opendc.simulator.compute.workload.WorkloadNode;
 import org.opendc.simulator.core.ResourceType;
@@ -318,18 +318,17 @@ public class SimMachine {
     }
 
     /**
-     * Create a Virtual Machine, and start the given workload on it.
+     * Create a virtual machine on this machine for a node of {@code cluster}, connected to every type of resource of the
+     * machine.
      *
-     * @param workload The workload that needs to be executed
-     * @param completion The completion callback that needs to be called when the workload is done
+     * @param cluster The cluster the virtual machine belongs to
      */
-    public VirtualMachineNode startWorkload(ChainWorkload workload, Consumer<Exception> completion) {
-
+    public VirtualMachineNode startVirtualMachine(VirtualCluster cluster) {
         ArrayList<FlowSupplier> distributors = new ArrayList<>();
         for (ResourceType resourceType : this.availableResourceTypes) {
             distributors.add(this.distributors[resourceType.ordinal()]);
         }
 
-        return (VirtualMachineNode) workload.startWorkload(distributors, this, completion);
+        return new VirtualMachineNode(distributors, this, cluster);
     }
 }

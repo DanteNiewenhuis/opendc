@@ -30,7 +30,11 @@ import org.opendc.simulator.compute.task.SimTask
  * Decides which [SimHost] each [SimTask] is placed on, for the [org.opendc.simulator.compute.service.ComputeService].
  *
  * The service tells the scheduler about every host and every change to one, so the scheduler can keep its own
- * bookkeeping, and asks it to select a host for the tasks in its queue.
+ * bookkeeping, and asks it to select hosts for the tasks in its queue.
+ *
+ * A task gets one host for each of its [SimTask.nodeCount] nodes. A distributed task (more than one node) gets the whole
+ * of each of its hosts: they must be empty when it is placed, and get no other task while it runs on them
+ * ([SimHost.isExclusive]).
  */
 public interface ComputeScheduler {
     /**
@@ -59,10 +63,11 @@ public interface ComputeScheduler {
     public fun updateHost(host: SimHost)
 
     /**
-     * Select a host for one of the requests in [iter], which walks the queue of the service in order. The scheduler
+     * Select hosts for one of the requests in [iter], which walks the queue of the service in order. The scheduler
      * removes the requests it places, and the cancelled requests it comes across, through [iter].
      *
-     * @return [SchedulingResultType.SUCCESS] with the request and the host to place it on;
+     * @return [SchedulingResultType.SUCCESS] with the request and the hosts to place it on, a different host for each
+     *   node;
      *   [SchedulingResultType.FAILURE] with the request that cannot be placed now; or [SchedulingResultType.EMPTY] when
      *   no request should be placed now.
      */
@@ -85,8 +90,13 @@ public enum class SchedulingResultType {
     EMPTY,
 }
 
-public data class SchedulingResult(
-    val resultType: SchedulingResultType,
-    val host: SimHost? = null,
-    val req: SchedulingRequest? = null,
+/**
+ * The outcome of [ComputeScheduler.select].
+ *
+ * @param hosts On a success, the host of each node of the task, in node order.
+ */
+public class SchedulingResult(
+    public val resultType: SchedulingResultType,
+    public val hosts: Array<SimHost>? = null,
+    public val req: SchedulingRequest? = null,
 )

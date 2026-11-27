@@ -22,11 +22,6 @@
 
 package org.opendc.simulator.compute.workload;
 
-import java.util.List;
-import java.util.function.Consumer;
-import org.opendc.simulator.compute.machine.SimMachine;
-import org.opendc.simulator.flow.graph.FlowSupplier;
-
 /**
  * A static definition of a workload.
  * This workload is not being simulated and is the base of a {@link WorkloadNode}.
@@ -43,9 +38,11 @@ public interface Workload {
 
     long checkpointDelay();
 
-    WorkloadNode startWorkload(FlowSupplier supplier);
-
-    WorkloadNode startWorkload(List<FlowSupplier> supplier, SimMachine machine, Consumer<Exception> completion);
+    /**
+     * Start this workload as the running step of {@code cluster}, on its virtual machines. The node it returns calls
+     * {@link VirtualCluster#onWorkloadStopped} when it stops.
+     */
+    WorkloadNode startWorkload(VirtualCluster cluster);
 
     int getLength();
 }

@@ -211,10 +211,11 @@ public class ComputeMetricReader(
 
         if (toMonitor[OutputFileSpec.TASK] == true) {
             // Only the tasks on the hosts are visited, as the service can hold many tasks that wait to be scheduled,
-            // which are sampled when their state changes
+            // which are sampled when their state changes. A task with several nodes is on the host of each node, and is
+            // sampled once: through the host of its first node.
             for (host in this.service.hosts) {
                 for (task in host.getInstances()) {
-                    if (task.state == TaskState.RUNNING) {
+                    if (task.state == TaskState.RUNNING && task.hosts?.first() === host) {
                         val taskSample = this.taskSampler.sample(now, task)
                         this.monitor.export(taskSample)
                     }

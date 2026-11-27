@@ -53,6 +53,10 @@ import java.util.TreeSet
  * Empty hosts are grouped by [SimHost.modelId]: empty hosts with the same model look the same to every filter and
  * weigher, so only the lowest-id host of each group is ranked, standing in for the whole group.
  *
+ * A distributed task (more than one node) gets [SimTask.nodeCount] empty hosts of one model, which it has to itself
+ * while it runs: the scheduler takes them out of the ranking until they are empty again. See [selectEmpty] for the
+ * hosts it gets.
+ *
  * With a [timeshifter], the scheduler skips the tasks it delays and places the first task in the queue that may start
  * now. Delayed tasks stay queued and are considered again in later scheduling cycles.
  *
@@ -104,7 +108,7 @@ public class FilterScheduler internal constructor(
 
         if (host.isEmpty()) {
             addEmpty(host)
-        } else {
+        } else if (!host.isExclusive) {
             rank(host)
         }
     }
@@ -153,6 +157,10 @@ public class FilterScheduler internal constructor(
 
         if (host.isEmpty()) {
             addEmpty(host)
+        } else if (host.isExclusive) {
+            // A host that runs a distributed task has no room for any other task
+            removeEmpty(host, keepRanked = false)
+            unrank(host)
         } else {
             // A host that just got its first task leaves its group, but stays ranked on its own weights
             removeEmpty(host, keepRanked = true)
@@ -173,13 +181,59 @@ public class FilterScheduler internal constructor(
                 continue
             }
 
-            val host = ranking.firstFit(req.task) ?: return SchedulingResult(SchedulingResultType.FAILURE, null, req)
+            val task = req.task
+            val hosts =
+                if (task.nodeCount > 1) {
+                    selectEmpty(task)
+                } else {
+                    ranking.firstFit(task)?.let { arrayOf(it) }
+                }
+
+            if (hosts == null) {
+                return SchedulingResult(SchedulingResultType.FAILURE, null, req)
+            }
 
             iter.remove()
-            return SchedulingResult(SchedulingResultType.SUCCESS, host, req)
+            return SchedulingResult(SchedulingResultType.SUCCESS, hosts, req)
         }
 
         return SchedulingResult(SchedulingResultType.EMPTY)
+    }
+
+    /**
+     * Select [SimTask.nodeCount] empty hosts of one model for the distributed [task], or null if no model has that many.
+     * Of the models that do, the one that ranks highest is used: the highest score first, the lowest id on a tie. Its
+     * hosts are taken in id order.
+     *
+     * The hosts of a group of empty hosts look the same to every filter and weigher, so only the first host of each
+     * group is tested, standing in for the group. Besides the filters, it must pass [SimHost.canFit], which the filters
+     * may not check: the task is started on all of its hosts at once, so every host must be able to take it.
+     */
+    private fun selectEmpty(task: SimTask): Array<SimHost>? {
+        val nodeCount = task.nodeCount
+
+        var best: TreeSet<SimHost>? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (group in emptyHosts) {
+            if (group.size < nodeCount) {
+                continue
+            }
+
+            val first = group.first()
+            if (!first.canFit(task) || !filters.all { it.test(first, task) }) {
+                continue
+            }
+
+            // The groups are visited in model id order, so a tie goes to the group whose first host has the lowest id
+            val score = score(weightsOf[first.id]!!)
+            if (best == null || score > bestScore || (score == bestScore && first.id < best.first().id)) {
+                best = group
+                bestScore = score
+            }
+        }
+
+        val hosts = best?.iterator() ?: return null
+        return Array(nodeCount) { hosts.next() }
     }
 
     /** Add [host] to its group of empty hosts. Only the first host of a group is ranked. */

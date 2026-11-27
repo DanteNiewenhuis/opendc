@@ -40,6 +40,7 @@ import org.opendc.trace.conv.TASK_GPU_COUNT
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.conv.TASK_MEM_CAPACITY
 import org.opendc.trace.conv.TASK_NAME
+import org.opendc.trace.conv.TASK_NODE_COUNT
 import org.opendc.trace.conv.TASK_NUM_FRAGMENTS
 import org.opendc.trace.conv.TASK_PARENTS
 import org.opendc.trace.conv.TASK_SUBMISSION_TIME
@@ -63,6 +64,7 @@ internal class TaskReadSupport(private val projection: List<String>?) : ReadSupp
             "cpu_capacity" to TASK_CPU_CAPACITY,
             "requiredMemory" to TASK_MEM_CAPACITY,
             "mem_capacity" to TASK_MEM_CAPACITY,
+            "node_count" to TASK_NODE_COUNT,
             "gpu_count" to TASK_GPU_COUNT,
             "gpu_capacity" to TASK_GPU_CAPACITY,
             "parents" to TASK_PARENTS,
@@ -91,7 +93,7 @@ internal class TaskReadSupport(private val projection: List<String>?) : ReadSupp
                 TASK_SCHEMA
             }
 
-        return ReadContext(projectedSchema)
+        return ReadContext(projectedSchema.withElementNamesOf(context.fileSchema))
     }
 
     override fun prepareForRead(

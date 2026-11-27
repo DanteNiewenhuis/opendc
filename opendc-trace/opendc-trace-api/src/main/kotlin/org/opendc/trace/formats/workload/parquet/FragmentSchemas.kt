@@ -25,6 +25,7 @@ package org.opendc.trace.formats.workload.parquet
 import org.apache.parquet.schema.LogicalTypeAnnotation
 import org.apache.parquet.schema.MessageType
 import org.apache.parquet.schema.PrimitiveType
+import org.apache.parquet.schema.Type
 import org.apache.parquet.schema.Types
 
 private val FRAGMENT_SCHEMA_v1: MessageType =
@@ -56,7 +57,7 @@ private val FRAGMENT_SCHEMA_v1: MessageType =
         )
         .named("resource_state")
 
-private val FRAGMENT_SCHEMA_v2: MessageType =
+internal val FRAGMENT_SCHEMA_v2: MessageType =
     Types.buildMessage()
         .addFields(
             Types
@@ -74,7 +75,47 @@ private val FRAGMENT_SCHEMA_v2: MessageType =
         )
         .named("resource_state")
 
+private val FRAGMENT_SCHEMA_v7: MessageType =
+    Types.buildMessage()
+        .addFields(
+            Types
+                .required(PrimitiveType.PrimitiveTypeName.INT32)
+                .named("id"),
+            Types
+                .required(PrimitiveType.PrimitiveTypeName.INT64)
+                .named("duration"),
+            Types
+                .buildGroup(Type.Repetition.REQUIRED)
+                .addField(
+                    Types.repeatedGroup()
+                        .addField(
+                            Types.optional(
+                                PrimitiveType.PrimitiveTypeName.DOUBLE,
+                            )
+                                .named("element"),
+                        )
+                        .named("list"),
+                )
+                .`as`(LogicalTypeAnnotation.listType())
+                .named("cpu_usage"),
+            Types
+                .buildGroup(Type.Repetition.OPTIONAL)
+                .addField(
+                    Types.repeatedGroup()
+                        .addField(
+                            Types.optional(
+                                PrimitiveType.PrimitiveTypeName.DOUBLE,
+                            )
+                                .named("element"),
+                        )
+                        .named("list"),
+                )
+                .`as`(LogicalTypeAnnotation.listType())
+                .named("gpu_usage"),
+        )
+        .named("resource_state")
+
 /**
  * Parquet read schema for the "resource states" table in the trace.
  */
-public val FRAGMENT_SCHEMA: MessageType = FRAGMENT_SCHEMA_v2
+public val FRAGMENT_SCHEMA: MessageType = FRAGMENT_SCHEMA_v7

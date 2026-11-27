@@ -75,13 +75,14 @@ public class InlineWorkloadBuilder {
         deadline: TimeDelta = NO_DEADLINE,
         parents: IntArray = IntArray(0),
         children: IntArray = IntArray(0),
+        nodeCount: Int = 1,
         block: TaskBuilder.() -> Unit,
     ) {
         val fragments = TaskBuilder().apply(block).build()
         tasks +=
             TaskSpec(
                 id, submissionTime, duration, cpuCoreCount, cpuCapacity, memory, fragments,
-                gpuCoreCount, gpuCapacity, gpuMemory, deferrable, deadline, parents, children,
+                gpuCoreCount, gpuCapacity, gpuMemory, deferrable, deadline, parents, children, nodeCount,
             )
     }
 
@@ -98,8 +99,10 @@ public class TaskBuilder {
         cpuUsage: Frequency,
         gpuUsage: Frequency = Frequency.ofMHz(0),
         gpuMemory: DataSize = DataSize.ofBytes(0),
+        cpuUsages: List<Frequency>? = null,
+        gpuUsages: List<Frequency>? = null,
     ) {
-        fragments += TaskFragmentSpec(duration, cpuUsage, gpuUsage, gpuMemory)
+        fragments += TaskFragmentSpec(duration, cpuUsage, gpuUsage, gpuMemory, cpuUsages, gpuUsages)
     }
 
     internal fun build(): List<TaskFragmentSpec> = fragments.toList()

@@ -31,6 +31,7 @@ import org.opendc.trace.TableReader
 import org.opendc.trace.TableWriter
 import org.opendc.trace.conv.FRAGMENT_CPU_USAGE
 import org.opendc.trace.conv.FRAGMENT_DURATION
+import org.opendc.trace.conv.FRAGMENT_GPU_USAGE
 import org.opendc.trace.conv.TABLE_FRAGMENTS
 import org.opendc.trace.conv.TABLE_TASKS
 import org.opendc.trace.conv.TASK_CHILDREN
@@ -43,6 +44,7 @@ import org.opendc.trace.conv.TASK_GPU_CAPACITY
 import org.opendc.trace.conv.TASK_GPU_COUNT
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.conv.TASK_MEM_CAPACITY
+import org.opendc.trace.conv.TASK_NODE_COUNT
 import org.opendc.trace.conv.TASK_PARENTS
 import org.opendc.trace.conv.TASK_SUBMISSION_TIME
 import org.opendc.trace.formats.workload.parquet.FragmentReadSupport
@@ -93,6 +95,7 @@ public class WorkloadTraceFormat : TraceFormat {
                         TableColumn(TASK_CPU_COUNT, TableColumnType.Int),
                         TableColumn(TASK_CPU_CAPACITY, TableColumnType.Double),
                         TableColumn(TASK_MEM_CAPACITY, TableColumnType.Double),
+                        TableColumn(TASK_NODE_COUNT, TableColumnType.Int),
                         TableColumn(TASK_GPU_COUNT, TableColumnType.Int),
                         TableColumn(TASK_GPU_CAPACITY, TableColumnType.Double),
                         TableColumn(TASK_PARENTS, TableColumnType.Set(TableColumnType.String)),
@@ -107,7 +110,8 @@ public class WorkloadTraceFormat : TraceFormat {
                         TableColumn(TASK_ID, TableColumnType.String),
                         TableColumn(FRAGMENT_DURATION, TableColumnType.Duration),
                         TableColumn(TASK_CPU_COUNT, TableColumnType.Int),
-                        TableColumn(FRAGMENT_CPU_USAGE, TableColumnType.Double),
+                        TableColumn(FRAGMENT_CPU_USAGE, TableColumnType.List(TableColumnType.Double)),
+                        TableColumn(FRAGMENT_GPU_USAGE, TableColumnType.List(TableColumnType.Double)),
                     ),
                 )
             else -> throw IllegalArgumentException("Table $table not supported")

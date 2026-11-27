@@ -22,6 +22,7 @@
 
 package org.opendc.trace.formats.workload
 
+import org.opendc.trace.TableColumnType
 import org.opendc.trace.TableReader
 import org.opendc.trace.conv.FRAGMENT_CPU_USAGE
 import org.opendc.trace.conv.FRAGMENT_DURATION
@@ -29,6 +30,7 @@ import org.opendc.trace.conv.FRAGMENT_GPU_USAGE
 import org.opendc.trace.conv.TASK_ID
 import org.opendc.trace.formats.workload.parquet.FragmentParquetSchema
 import org.opendc.trace.parquet.LocalParquetReader
+import org.opendc.trace.util.convertTo
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -59,6 +61,8 @@ internal class FragmentTableReader(private val reader: LocalParquetReader<Fragme
     private val colCpuUsage = 2
     private val colGpuUsage = 3
 
+    private val typeUsage = TableColumnType.List(TableColumnType.Double)
+
     override fun resolve(name: String): Int {
         return when (name) {
             TASK_ID -> colID
@@ -70,7 +74,7 @@ internal class FragmentTableReader(private val reader: LocalParquetReader<Fragme
     }
 
     override fun isNull(index: Int): Boolean {
-        require(index in 0..colCpuUsage) { "Invalid column index" }
+        require(index in 0..colGpuUsage) { "Invalid column index" }
         return false
     }
 
@@ -95,12 +99,7 @@ internal class FragmentTableReader(private val reader: LocalParquetReader<Fragme
     }
 
     override fun getDouble(index: Int): Double {
-        val record = checkNotNull(record) { "Reader in invalid state" }
-        return when (index) {
-            colCpuUsage -> record.cpuUsage
-            colGpuUsage -> record.gpuUsage
-            else -> throw IllegalArgumentException("Invalid column or type [index $index]")
-        }
+        throw IllegalArgumentException("Invalid column or type [index $index]")
     }
 
     override fun getString(index: Int): String {
@@ -128,7 +127,12 @@ internal class FragmentTableReader(private val reader: LocalParquetReader<Fragme
         index: Int,
         elementType: Class<T>,
     ): List<T>? {
-        throw IllegalArgumentException("Invalid column or type [index $index]")
+        val record = checkNotNull(record) { "Reader in invalid state" }
+        return when (index) {
+            colCpuUsage -> typeUsage.convertTo(record.cpuUsage, elementType)
+            colGpuUsage -> typeUsage.convertTo(record.gpuUsage, elementType)
+            else -> throw IllegalArgumentException("Invalid column or type [index $index]")
+        }
     }
 
     override fun <T> getSet(

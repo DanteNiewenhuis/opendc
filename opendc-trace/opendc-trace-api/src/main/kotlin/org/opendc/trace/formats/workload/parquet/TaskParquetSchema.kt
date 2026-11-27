@@ -35,6 +35,7 @@ internal data class TaskParquetSchema(
     val cpuCount: Int,
     val cpuCapacity: Double,
     val memCapacity: Double,
+    val nodeCount: Int = 1,
     val gpuCount: Int = 0,
     val gpuCapacity: Double = 0.0,
     val parents: MutableSet<Int> = mutableSetOf(),

@@ -103,6 +103,7 @@ internal object MetaColumns {
     val TASK: List<ExportColumn<TaskMeta>> =
         listOf(
             ExportColumn(field = id("task_id")) { it.taskId },
+            ExportColumn(field = Types.required(INT32).named("node_count")) { it.nodeCount },
             ExportColumn(field = Types.required(INT32).named("cpu_count")) { it.cpuCount },
             ExportColumn(field = Types.required(INT64).named("mem_capacity")) { it.memCapacity },
             ExportColumn(field = Types.required(INT32).named("gpu_count")) { it.gpuCount },

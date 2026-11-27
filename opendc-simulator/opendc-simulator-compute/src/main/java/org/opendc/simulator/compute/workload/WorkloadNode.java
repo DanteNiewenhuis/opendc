@@ -54,12 +54,4 @@ public abstract class WorkloadNode extends FlowNode implements FlowConsumer {
     public abstract void makeSnapshot(long now);
 
     public abstract Workload getSnapshot();
-
-    public abstract void createCheckpointNode();
-
-    public abstract long getCheckpointInterval();
-
-    public abstract long getCheckpointDuration();
-
-    public abstract double getCheckpointIntervalScaling();
 }

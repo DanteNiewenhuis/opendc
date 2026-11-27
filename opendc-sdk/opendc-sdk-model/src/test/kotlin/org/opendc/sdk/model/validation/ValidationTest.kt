@@ -163,6 +163,29 @@ class ValidationTest {
     }
 
     @Test
+    fun `task with zero nodeCount reports nodeCount`() {
+        val task = validTask.copy(nodeCount = 0)
+
+        val issues = assertDoesNotThrow { task.validate() }
+
+        assertEquals(listOf("nodeCount"), issues.paths())
+    }
+
+    @Test
+    fun `task with a per-node usage for the wrong number of nodes reports the fragment`() {
+        val fragment =
+            validTask.fragments.first().copy(
+                cpuUsages = listOf(Frequency.ofMHz(1000)),
+                gpuUsages = listOf(Frequency.ofMHz(500), Frequency.ofMHz(500)),
+            )
+        val task = validTask.copy(nodeCount = 2, fragments = listOf(fragment))
+
+        val issues = assertDoesNotThrow { task.validate() }
+
+        assertEquals(listOf("fragments[0].cpuUsages"), issues.paths())
+    }
+
+    @Test
     fun `inline carbon trace without intensities reports intensities`() {
         val carbon = InlineTraceBasedCarbonSpec(intensities = emptyList())
 

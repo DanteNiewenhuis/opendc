@@ -23,10 +23,6 @@
 package org.opendc.simulator.compute.workload;
 
 import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Consumer;
-import org.opendc.simulator.compute.machine.SimMachine;
-import org.opendc.simulator.flow.graph.FlowSupplier;
 
 public record ChainWorkload(
         ArrayList<Workload> workloads,
@@ -62,14 +58,12 @@ public record ChainWorkload(
         this.workloads.subList(0, numberOfWorkloads).clear();
     }
 
+    /**
+     * A chain is run by a {@link VirtualCluster} itself, so it can not be a step of another chain.
+     */
     @Override
-    public WorkloadNode startWorkload(FlowSupplier supplier) {
-        return new VirtualMachineNode(supplier, this);
-    }
-
-    @Override
-    public WorkloadNode startWorkload(List<FlowSupplier> supplier, SimMachine machine, Consumer<Exception> completion) {
-        return new VirtualMachineNode(supplier, this, machine, completion);
+    public WorkloadNode startWorkload(VirtualCluster cluster) {
+        throw new UnsupportedOperationException("A chain can not be a step of another chain");
     }
 
     @Override

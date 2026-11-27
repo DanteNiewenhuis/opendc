@@ -60,6 +60,11 @@ public const val TASK_CPU_CAPACITY: String = "cpu_capacity"
 public const val TASK_MEM_CAPACITY: String = "mem_capacity"
 
 /**
+ * Number of nodes the task is distributed over.
+ */
+public const val TASK_NODE_COUNT: String = "node_count"
+
+/**
  * Number of GPU cores for the task.
  */
 public const val TASK_GPU_COUNT: String = "gpu_count"

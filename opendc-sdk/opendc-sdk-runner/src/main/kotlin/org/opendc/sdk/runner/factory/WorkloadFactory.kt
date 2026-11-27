@@ -36,7 +36,6 @@ import org.opendc.sdk.model.workload.WorkloadSpec
 import org.opendc.sdk.model.workload.loader.ComputeWorkloadLoader
 import org.opendc.sdk.model.workload.loader.EfficientWorkloadLoader
 import org.opendc.simulator.compute.task.SimTask
-import org.opendc.simulator.compute.workload.trace.TraceFragment
 import org.opendc.simulator.compute.workload.trace.scaling.NoDelayScaling
 import org.opendc.simulator.compute.workload.trace.scaling.PerfectScaling
 import org.opendc.simulator.core.ResourceType
@@ -103,33 +102,35 @@ public fun TaskSpec.toSimTask(
     scaling: EngineScalingPolicy,
     checkpoint: CheckpointModelSpec?,
 ): SimTask {
-    val engineFragments =
-        ArrayList(
-            fragments.map { TraceFragment(it.duration.toMsLong(), it.cpuUsage.toMHz(), it.gpuUsage.toMHz(), it.gpuMemory.toMiB().toInt()) },
-        )
     val durationsArray = LongArray(fragments.size)
-    val cpuUsagesArray = DoubleArray(fragments.size)
-    val gpuUsagesArray = DoubleArray(fragments.size)
+    // The demands of each node, indexed [node][fragment]
+    val cpuUsagesArray = Array(nodeCount) { DoubleArray(fragments.size) }
+    val gpuUsagesArray = Array(nodeCount) { DoubleArray(fragments.size) }
     val gpuMemoryUsagesArray = IntArray(fragments.size)
 
-    var maxCpuUsage = 0.0
-    var maxGpuUsage = 0.0
+    val maxCpuUsage = DoubleArray(nodeCount)
+    val maxGpuUsage = DoubleArray(nodeCount)
 
     val usedResources = BooleanArray(ResourceType.values().size)
     usedResources[ResourceType.CPU.ordinal] = true
 
     for ((i, fragment) in fragments.withIndex()) {
         durationsArray[i] = fragment.duration.toMsLong()
-        cpuUsagesArray[i] = fragment.cpuUsage.toMHz()
-        gpuUsagesArray[i] = fragment.gpuUsage.toMHz()
         gpuMemoryUsagesArray[i] = fragment.gpuMemory.toMiB().toInt()
 
-        if (fragment.cpuUsage.toMHz() > maxCpuUsage) {
-            maxCpuUsage = fragment.cpuUsage.toMHz()
-        }
-        if (fragment.gpuUsage.toMHz() > maxGpuUsage) {
-            usedResources[ResourceType.GPU.ordinal] = true
-            maxGpuUsage = fragment.gpuUsage.toMHz()
+        for (node in 0 until nodeCount) {
+            val cpuUsage = fragment.cpuUsageOf(node).toMHz()
+            val gpuUsage = fragment.gpuUsageOf(node).toMHz()
+            cpuUsagesArray[node][i] = cpuUsage
+            gpuUsagesArray[node][i] = gpuUsage
+
+            if (cpuUsage > maxCpuUsage[node]) {
+                maxCpuUsage[node] = cpuUsage
+            }
+            if (gpuUsage > maxGpuUsage[node]) {
+                usedResources[ResourceType.GPU.ordinal] = true
+                maxGpuUsage[node] = gpuUsage
+            }
         }
     }
 
@@ -163,6 +164,7 @@ public fun TaskSpec.toSimTask(
         if (deadline == NO_DEADLINE) SimTask.NO_DEADLINE else Timestamp.ofEpochMs(deadline.toMs()),
         if (parents.isEmpty()) null else parents,
         if (children.isEmpty()) null else children,
+        nodeCount,
     )
 }
 

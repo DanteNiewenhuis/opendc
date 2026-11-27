@@ -34,12 +34,6 @@ public class TaskSampler(
         now: Instant,
         task: SimTask,
     ): TaskSample {
-        val simHost = task.host
-        val cpuStats = simHost?.getCpuStats(task)
-        val gpuStats = simHost?.getGpuStats(task)
-
-        val hostId = task.hostId
-
         val timestamp = now
 
         val numFailures = task.numFailures
@@ -58,12 +52,13 @@ public class TaskSampler(
         // usage and demand, so these are only taken from it while the task runs.
         val isRunning = taskState == TaskState.RUNNING
 
-        val cpuDemand = if (isRunning) cpuStats?.demand ?: 0.0 else 0.0
-        val cpuUsage = if (isRunning) cpuStats?.usage ?: 0.0 else 0.0
-        val cpuActiveTime = cpuStats?.activeTime ?: 0L
-        val cpuIdleTime = cpuStats?.idleTime ?: 0L
-        val cpuStealTime = cpuStats?.stealTime ?: 0L
-        val cpuLostTime = cpuStats?.lostTime ?: 0L
+        // The totals over the nodes of the task. A node reports nothing once it left its host.
+        var cpuUsage = 0.0
+        var cpuDemand = 0.0
+        var cpuActiveTime = 0L
+        var cpuIdleTime = 0L
+        var cpuStealTime = 0L
+        var cpuLostTime = 0L
 
         var gpuUsage = 0.0
         var gpuDemand = 0.0
@@ -72,20 +67,44 @@ public class TaskSampler(
         var gpuStealTime = 0L
         var gpuLostTime = 0L
 
-        if (gpuStats != null) {
-            if (isRunning) {
-                gpuUsage = gpuStats.usage
-                gpuDemand = gpuStats.demand
+        val hosts = task.hosts
+        if (hosts != null) {
+            for (node in hosts.indices) {
+                val host = hosts[node]
+
+                val cpuStats = host.getCpuStats(task, node)
+                if (cpuStats != null) {
+                    if (isRunning) {
+                        cpuUsage += cpuStats.usage
+                        cpuDemand += cpuStats.demand
+                    }
+                    cpuActiveTime += cpuStats.activeTime
+                    cpuIdleTime += cpuStats.idleTime
+                    cpuStealTime += cpuStats.stealTime
+                    cpuLostTime += cpuStats.lostTime
+                }
+
+                val gpuStats = host.getGpuStats(task, node)
+                if (gpuStats != null) {
+                    if (isRunning) {
+                        gpuUsage += gpuStats.usage
+                        gpuDemand += gpuStats.demand
+                    }
+                    gpuActiveTime += gpuStats.activeTime
+                    gpuIdleTime += gpuStats.idleTime
+                    gpuStealTime += gpuStats.stealTime
+                    gpuLostTime += gpuStats.lostTime
+                }
             }
-            gpuActiveTime = gpuStats.activeTime
-            gpuIdleTime = gpuStats.idleTime
-            gpuStealTime = gpuStats.stealTime
-            gpuLostTime = gpuStats.lostTime
         }
+
+        // The ids are kept after the task left its hosts, so the last samples of a task still say where it ran
+        val hostIds = task.hostIds
 
         return TaskSample(
             taskId = task.id,
-            hostId = hostId,
+            hostId = hostIds?.get(0),
+            hostIds = hostIds?.asList(),
             timestamp = timestamp,
             numFailures = numFailures,
             numPauses = numPauses,

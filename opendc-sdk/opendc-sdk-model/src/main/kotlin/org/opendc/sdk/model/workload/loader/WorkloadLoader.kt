@@ -99,7 +99,7 @@ private fun SimTask.totalCpuLoad(): Double {
 
     var total = 0.0
     for (i in 0..workload.length - 1) {
-        val fragment = workload.getFragment(i)
+        val fragment = workload.getFragment(i, 0) // Only the first node is used for now
         total += ((fragment.cpuUsage() * fragment.duration()) + (fragment.gpuUsage() * fragment.duration())) / 1000
     }
 

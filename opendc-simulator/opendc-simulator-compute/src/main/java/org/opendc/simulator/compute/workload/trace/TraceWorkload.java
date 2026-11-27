@@ -23,21 +23,18 @@
 package org.opendc.simulator.compute.workload.trace;
 
 import java.util.Arrays;
-import java.util.List;
-import java.util.function.Consumer;
-import org.opendc.simulator.compute.machine.SimMachine;
+import org.opendc.simulator.compute.workload.VirtualCluster;
 import org.opendc.simulator.compute.workload.Workload;
 import org.opendc.simulator.compute.workload.WorkloadNode;
 import org.opendc.simulator.compute.workload.trace.scaling.ScalingPolicy;
 import org.opendc.simulator.core.ResourceType;
-import org.opendc.simulator.flow.graph.FlowSupplier;
 
 public class TraceWorkload implements Workload {
     private final long checkpointInterval;
     private final long checkpointDuration;
     private final double checkpointIntervalScaling;
-    private final double maxCpuDemand;
-    private final double maxGpuDemand;
+    private final double[] maxCpuDemand; // per node
+    private final double[] maxGpuDemand; // per node, null if no node uses a GPU
     private final int maxGpuMemoryDemand;
     private final int taskId;
 
@@ -50,10 +47,19 @@ public class TraceWorkload implements Workload {
     public long checkpointDelay = 0;
     public long failureDelay = 0;
 
+    // The nodes run in lockstep, so a fragment has a single duration. The usages are indexed as [node][fragment],
+    // because this needs one array per node instead of one per fragment, and tasks have more fragments than nodes.
     private final long[] durations;
-    private final double[] cpuUsages;
-    private final double[] gpuUsages;
+    private final double[][] cpuUsages;
+    private final double[][] gpuUsages; // null if no node uses a GPU
     private final int[] gpuMemoryUsages;
+
+    /**
+     * The number of nodes this workload is distributed over.
+     */
+    public int getNodeCount() {
+        return cpuUsages.length;
+    }
 
     public int getLength() {
         return length;
@@ -71,11 +77,11 @@ public class TraceWorkload implements Workload {
 
     public TraceWorkload(
             long[] durations,
-            double[] cpuUsages,
-            double[] gpuUsages,
+            double[][] cpuUsages,
+            double[][] gpuUsages,
             int[] gpuMemoryUsages,
-            double maxCpuDemand,
-            double maxGpuDemand,
+            double[] maxCpuDemand,
+            double[] maxGpuDemand,
             long checkpointInterval,
             long checkpointDuration,
             double checkpointIntervalScaling,
@@ -104,21 +110,22 @@ public class TraceWorkload implements Workload {
     }
 
     /**
-     * Build and return a [TraceFragment] at the given index
+     * Build and return a [TraceFragment] at the given index for the given node
      *
      * @param index index of the fragment in the workload
+     * @param node index of the node
      * @return
      */
-    public TraceFragment getFragment(int index) {
+    public TraceFragment getFragment(int index, int node) {
         double gpuUsage = 0.0;
         int gpuMemoryUsage = 0;
 
         if (this.usedResourceTypes[ResourceType.GPU.ordinal()]) {
-            gpuUsage = this.gpuUsages[index];
+            gpuUsage = this.gpuUsages[node][index];
             gpuMemoryUsage = this.gpuMemoryUsages[index];
         }
 
-        return new TraceFragment(this.durations[index], this.cpuUsages[index], gpuUsage, gpuMemoryUsage);
+        return new TraceFragment(this.durations[index], this.cpuUsages[node][index], gpuUsage, gpuMemoryUsage);
     }
 
     /**
@@ -132,21 +139,23 @@ public class TraceWorkload implements Workload {
     }
 
     /**
-     * Update the values of the fragment at the given index
+     * Update the values of the fragment at the given index for the given node. The duration is shared by all nodes.
      *
      * @param index
+     * @param node
      * @param duration
      * @param cpuUsage
      * @param gpuUsage
      * @param gpuMemoryUsage
      */
-    public void updateFragment(int index, long duration, double cpuUsage, double gpuUsage, int gpuMemoryUsage) {
+    public void updateFragment(
+            int index, int node, long duration, double cpuUsage, double gpuUsage, int gpuMemoryUsage) {
         this.durations[index] = duration;
-        this.cpuUsages[index] = cpuUsage;
+        this.cpuUsages[node][index] = cpuUsage;
 
         // The GPU arrays are null for workloads that do not use a GPU
         if (this.usedResourceTypes[ResourceType.GPU.ordinal()]) {
-            this.gpuUsages[index] = gpuUsage;
+            this.gpuUsages[node][index] = gpuUsage;
             this.gpuMemoryUsages[index] = gpuMemoryUsage;
         }
     }
@@ -166,12 +175,12 @@ public class TraceWorkload implements Workload {
         return checkpointIntervalScaling;
     }
 
-    public double getMaxCpuDemand() {
-        return maxCpuDemand;
+    public double getMaxCpuDemand(int node) {
+        return maxCpuDemand[node];
     }
 
-    public double getMaxGpuDemand() {
-        return maxGpuDemand;
+    public double getMaxGpuDemand(int node) {
+        return maxGpuDemand == null ? 0.0 : maxGpuDemand[node];
     }
 
     public int getMaxGpuMemoryDemand() {
@@ -191,13 +200,8 @@ public class TraceWorkload implements Workload {
     }
 
     @Override
-    public WorkloadNode startWorkload(FlowSupplier supplier) {
-        return new TraceWorkloadNode(supplier, this);
-    }
-
-    @Override
-    public WorkloadNode startWorkload(List<FlowSupplier> supplier, SimMachine machine, Consumer<Exception> completion) {
-        return new TraceWorkloadNode(supplier, this);
+    public WorkloadNode startWorkload(VirtualCluster cluster) {
+        return new TraceWorkloadNode(cluster, this);
     }
 
     public static EfficientBuilder efficientBuilder(
@@ -206,9 +210,16 @@ public class TraceWorkload implements Workload {
             double checkpointIntervalScaling,
             ScalingPolicy scalingPolicy,
             int taskId,
+            int nodeCount,
             int numFragments) {
         return new EfficientBuilder(
-                checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, taskId, numFragments);
+                checkpointInterval,
+                checkpointDuration,
+                checkpointIntervalScaling,
+                scalingPolicy,
+                taskId,
+                nodeCount,
+                numFragments);
     }
 
     public static Builder builder(
@@ -216,8 +227,31 @@ public class TraceWorkload implements Workload {
             long checkpointDuration,
             double checkpointIntervalScaling,
             ScalingPolicy scalingPolicy,
-            int taskId) {
-        return new Builder(checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, taskId);
+            int taskId,
+            int nodeCount) {
+        return new Builder(
+                checkpointInterval, checkpointDuration, checkpointIntervalScaling, scalingPolicy, taskId, nodeCount);
+    }
+
+    private static void checkNodeCount(int taskId, int nodeCount) {
+        if (nodeCount < 1) {
+            throw new IllegalArgumentException(
+                    "Task " + taskId + " should have at least one node, but has " + nodeCount);
+        }
+    }
+
+    /**
+     * Check that a fragment has the usage of each node. The GPU usages may be left out if no GPU is used.
+     */
+    private static void checkUsages(int taskId, int nodeCount, double[] cpuUsage, double[] gpuUsage) {
+        if (cpuUsage.length != nodeCount) {
+            throw new IllegalArgumentException("Task " + taskId + " has " + nodeCount
+                    + " node(s), but one of its fragments has the CPU usage of " + cpuUsage.length);
+        }
+        if (gpuUsage.length != 0 && gpuUsage.length != nodeCount) {
+            throw new IllegalArgumentException("Task " + taskId + " has " + nodeCount
+                    + " node(s), but one of its fragments has the GPU usage of " + gpuUsage.length);
+        }
     }
 
     public int getStartingIndex() {
@@ -239,13 +273,13 @@ public class TraceWorkload implements Workload {
         private final boolean[] usedResourceTypes = new boolean[ResourceType.values().length];
 
         private long[] durations;
-        private double[] cpuUsages;
-        private double[] gpuUsages;
+        private double[][] cpuUsages;
+        private double[][] gpuUsages;
         private int[] gpuMemoryUsages;
         private int size = 0;
 
-        private double maxCpuDemand = 0.0;
-        private double maxGpuDemand = 0.0;
+        private final double[] maxCpuDemand;
+        private final double[] maxGpuDemand;
 
         /**
          * Construct a new {@link Builder} instance.
@@ -255,7 +289,10 @@ public class TraceWorkload implements Workload {
                 long checkpointDuration,
                 double checkpointIntervalScaling,
                 ScalingPolicy scalingPolicy,
-                int taskId) {
+                int taskId,
+                int nodeCount) {
+            checkNodeCount(taskId, nodeCount);
+
             this.checkpointInterval = checkpointInterval;
             this.checkpointDuration = checkpointDuration;
             this.checkpointIntervalScaling = checkpointIntervalScaling;
@@ -265,40 +302,51 @@ public class TraceWorkload implements Workload {
             this.usedResourceTypes[ResourceType.CPU.ordinal()] = true;
 
             this.durations = new long[INITIAL_CAPACITY];
-            this.cpuUsages = new double[INITIAL_CAPACITY];
-            this.gpuUsages = new double[INITIAL_CAPACITY];
+            this.cpuUsages = new double[nodeCount][INITIAL_CAPACITY];
+            this.gpuUsages = new double[nodeCount][INITIAL_CAPACITY];
             this.gpuMemoryUsages = new int[INITIAL_CAPACITY];
+            this.maxCpuDemand = new double[nodeCount];
+            this.maxGpuDemand = new double[nodeCount];
         }
 
         /**
          * Add a fragment to the trace.
          *
          * @param duration The timestamp at which the fragment ends (in epoch millis).
-         * @param cpuUsage The CPU usage at this fragment.
-         * @param gpuUsage The GPU usage at this fragment.
+         * @param cpuUsage The CPU usage of each node at this fragment.
+         * @param gpuUsage The GPU usage of each node at this fragment, or an empty array if no GPU is used.
          * @param gpuMemoryUsage The GPU memory usage at this fragment.
          */
-        public void add(long duration, double cpuUsage, double gpuUsage, int gpuMemoryUsage) {
-            if (gpuUsage > 0.0) {
-                this.usedResourceTypes[ResourceType.GPU.ordinal()] = true;
-            }
-
-            if (cpuUsage > maxCpuDemand) {
-                maxCpuDemand = cpuUsage;
-            }
-
-            if (gpuUsage > maxGpuDemand) {
-                maxGpuDemand = gpuUsage;
-            }
+        public void add(long duration, double[] cpuUsage, double[] gpuUsage, int gpuMemoryUsage) {
+            checkUsages(taskId, cpuUsages.length, cpuUsage, gpuUsage);
 
             if (size == durations.length) {
                 grow();
             }
 
             durations[size] = duration;
-            cpuUsages[size] = cpuUsage;
-            gpuUsages[size] = gpuUsage;
             gpuMemoryUsages[size] = gpuMemoryUsage;
+
+            for (int node = 0; node < cpuUsage.length; node++) {
+                cpuUsages[node][size] = cpuUsage[node];
+
+                if (cpuUsage[node] > maxCpuDemand[node]) {
+                    maxCpuDemand[node] = cpuUsage[node];
+                }
+            }
+
+            for (int node = 0; node < gpuUsage.length; node++) {
+                gpuUsages[node][size] = gpuUsage[node];
+
+                if (gpuUsage[node] > 0.0) {
+                    this.usedResourceTypes[ResourceType.GPU.ordinal()] = true;
+                }
+
+                if (gpuUsage[node] > maxGpuDemand[node]) {
+                    maxGpuDemand[node] = gpuUsage[node];
+                }
+            }
+
             size++;
         }
 
@@ -310,9 +358,20 @@ public class TraceWorkload implements Workload {
             int newCapacity = durations.length + (durations.length >> 1);
 
             durations = Arrays.copyOf(durations, newCapacity);
-            cpuUsages = Arrays.copyOf(cpuUsages, newCapacity);
-            gpuUsages = Arrays.copyOf(gpuUsages, newCapacity);
             gpuMemoryUsages = Arrays.copyOf(gpuMemoryUsages, newCapacity);
+            cpuUsages = copyUsages(cpuUsages, newCapacity);
+            gpuUsages = copyUsages(gpuUsages, newCapacity);
+        }
+
+        /**
+         * Copy the usages of each node into new arrays of the given length.
+         */
+        private static double[][] copyUsages(double[][] usages, int length) {
+            double[][] copy = new double[usages.length][];
+            for (int node = 0; node < usages.length; node++) {
+                copy[node] = Arrays.copyOf(usages[node], length);
+            }
+            return copy;
         }
 
         /**
@@ -320,13 +379,15 @@ public class TraceWorkload implements Workload {
          */
         public TraceWorkload build() {
             long[] duration_array = Arrays.copyOf(durations, size);
-            double[] cpuUsage_array = Arrays.copyOf(cpuUsages, size);
+            double[][] cpuUsage_array = copyUsages(cpuUsages, size);
 
-            double[] gpuUsage_array = null;
+            double[][] gpuUsage_array = null;
             int[] gpuMemoryUsage_array = null;
+            double[] maxGpuDemand_array = null;
             if (this.usedResourceTypes[ResourceType.GPU.ordinal()]) {
-                gpuUsage_array = Arrays.copyOf(gpuUsages, size);
+                gpuUsage_array = copyUsages(gpuUsages, size);
                 gpuMemoryUsage_array = Arrays.copyOf(gpuMemoryUsages, size);
+                maxGpuDemand_array = maxGpuDemand;
             }
 
             return new TraceWorkload(
@@ -335,7 +396,7 @@ public class TraceWorkload implements Workload {
                     gpuUsage_array,
                     gpuMemoryUsage_array,
                     maxCpuDemand,
-                    maxGpuDemand,
+                    maxGpuDemand_array,
                     this.checkpointInterval,
                     this.checkpointDuration,
                     this.checkpointIntervalScaling,
@@ -354,15 +415,15 @@ public class TraceWorkload implements Workload {
         private final boolean[] usedResourceTypes = new boolean[ResourceType.values().length];
 
         private final long[] durations;
-        private final double[] cpuUsages;
-        private double[] gpuUsages;
+        private final double[][] cpuUsages;
+        private double[][] gpuUsages;
         private int[] gpuMemoryUsages;
 
         private final int numFragments;
         private int size = 0;
 
-        private double maxCpuDemand = 0.0;
-        private double maxGpuDemand = 0.0;
+        private final double[] maxCpuDemand;
+        private double[] maxGpuDemand;
 
         /**
          * Construct a new {@link Builder} instance.
@@ -373,7 +434,10 @@ public class TraceWorkload implements Workload {
                 double checkpointIntervalScaling,
                 ScalingPolicy scalingPolicy,
                 int taskId,
+                int nodeCount,
                 int numFragments) {
+            checkNodeCount(taskId, nodeCount);
+
             this.checkpointInterval = checkpointInterval;
             this.checkpointDuration = checkpointDuration;
             this.checkpointIntervalScaling = checkpointIntervalScaling;
@@ -384,36 +448,47 @@ public class TraceWorkload implements Workload {
 
             this.numFragments = numFragments;
             this.durations = new long[numFragments];
-            this.cpuUsages = new double[numFragments];
-            this.gpuUsages = new double[numFragments];
+            this.cpuUsages = new double[nodeCount][numFragments];
+            this.gpuUsages = new double[nodeCount][numFragments];
             this.gpuMemoryUsages = new int[numFragments];
+            this.maxCpuDemand = new double[nodeCount];
+            this.maxGpuDemand = new double[nodeCount];
         }
 
         /**
          * Add a fragment to the trace.
          *
          * @param duration The timestamp at which the fragment ends (in epoch millis).
-         * @param cpuUsage The CPU usage at this fragment.
-         * @param gpuUsage The GPU usage at this fragment.
+         * @param cpuUsage The CPU usage of each node at this fragment.
+         * @param gpuUsage The GPU usage of each node at this fragment, or an empty array if no GPU is used.
          * @param gpuMemoryUsage The GPU memory usage at this fragment.
          */
-        public void add(long duration, double cpuUsage, double gpuUsage, int gpuMemoryUsage) {
-            if (gpuUsage > 0.0) {
-                this.usedResourceTypes[ResourceType.GPU.ordinal()] = true;
-            }
-
-            if (cpuUsage > maxCpuDemand) {
-                maxCpuDemand = cpuUsage;
-            }
-
-            if (gpuUsage > maxGpuDemand) {
-                maxGpuDemand = gpuUsage;
-            }
+        public void add(long duration, double[] cpuUsage, double[] gpuUsage, int gpuMemoryUsage) {
+            checkUsages(taskId, cpuUsages.length, cpuUsage, gpuUsage);
 
             durations[size] = duration;
-            cpuUsages[size] = cpuUsage;
-            gpuUsages[size] = gpuUsage;
             gpuMemoryUsages[size] = gpuMemoryUsage;
+
+            for (int node = 0; node < cpuUsage.length; node++) {
+                cpuUsages[node][size] = cpuUsage[node];
+
+                if (cpuUsage[node] > maxCpuDemand[node]) {
+                    maxCpuDemand[node] = cpuUsage[node];
+                }
+            }
+
+            for (int node = 0; node < gpuUsage.length; node++) {
+                gpuUsages[node][size] = gpuUsage[node];
+
+                if (gpuUsage[node] > 0.0) {
+                    this.usedResourceTypes[ResourceType.GPU.ordinal()] = true;
+                }
+
+                if (gpuUsage[node] > maxGpuDemand[node]) {
+                    maxGpuDemand[node] = gpuUsage[node];
+                }
+            }
+
             size++;
         }
 
@@ -428,6 +503,7 @@ public class TraceWorkload implements Workload {
             if (!this.usedResourceTypes[ResourceType.GPU.ordinal()]) {
                 gpuUsages = null;
                 gpuMemoryUsages = null;
+                maxGpuDemand = null;
             }
 
             return new TraceWorkload(

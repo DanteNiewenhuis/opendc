@@ -24,30 +24,25 @@ package org.opendc.simulator.compute.workload;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Consumer;
 import org.opendc.simulator.compute.ComputeResource;
 import org.opendc.simulator.compute.machine.PerformanceCounters;
 import org.opendc.simulator.compute.machine.SimMachine;
 import org.opendc.simulator.core.ResourceType;
+import org.opendc.simulator.flow.graph.FlowConsumer;
 import org.opendc.simulator.flow.graph.FlowEdge;
 import org.opendc.simulator.flow.graph.FlowNode;
 import org.opendc.simulator.flow.graph.FlowSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * A {@link VirtualMachineNode} that composes multiple {@link WorkloadNode}s.
+ * A virtual machine on a {@link SimMachine}, on which one node of a {@link VirtualCluster} runs. It passes the demand of
+ * the running workload to the resources of the machine, and their supply back, and counts what passes for telemetry.
+ * What runs on it, and when it stops, is up to the cluster.
  */
-public final class VirtualMachineNode extends WorkloadNode implements FlowSupplier {
-    private static final Logger LOGGER = LoggerFactory.getLogger(VirtualMachineNode.class);
-    private final LinkedList<Workload> workloads;
-    private int workloadIndex;
-
-    private WorkloadNode activeWorkload;
+public final class VirtualMachineNode extends FlowNode implements FlowConsumer, FlowSupplier {
+    private final VirtualCluster cluster;
 
     private FlowEdge workloadEdge;
 
@@ -61,15 +56,7 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
     private final PerformanceCounters[] resourcePerformanceCounters =
             new PerformanceCounters[ResourceType.values().length];
 
-    private final long checkpointInterval;
-    private final long checkpointDuration;
-    private final double checkpointIntervalScaling;
-    private CheckpointNode checkpointNode;
-
-    private final ChainWorkload snapshot;
-
     private long lastUpdate;
-    private Consumer<Exception> completion;
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Basic Getters and Setters
@@ -88,26 +75,6 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
         return this.resourceCapacities[resourceType.ordinal()];
     }
 
-    @Override
-    public ChainWorkload getSnapshot() {
-        return this.snapshot;
-    }
-
-    @Override
-    public long getCheckpointInterval() {
-        return checkpointInterval;
-    }
-
-    @Override
-    public long getCheckpointDuration() {
-        return checkpointDuration;
-    }
-
-    @Override
-    public double getCheckpointIntervalScaling() {
-        return checkpointIntervalScaling;
-    }
-
     public PerformanceCounters getCpuPerformanceCounters() {
         return this.resourcePerformanceCounters[ResourceType.CPU.ordinal()];
     }
@@ -120,41 +87,19 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
     // Constructors
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-    VirtualMachineNode(FlowSupplier supplier, ChainWorkload workload) {
-        super(((FlowNode) supplier).getEngine());
-
-        this.snapshot = workload;
-
-        new FlowEdge(this, supplier);
-
-        this.workloads = new LinkedList<>(workload.workloads());
-        this.checkpointInterval = workload.checkpointInterval();
-        this.checkpointDuration = workload.checkpointDuration();
-        this.checkpointIntervalScaling = workload.checkpointIntervalScaling();
-
-        this.lastUpdate = clock.millis();
-
-        if (checkpointInterval > 0) {
-            this.createCheckpointNode();
-        }
-
-        this.workloadIndex = -1;
-        this.usedResourceTypes.add(supplier.getSupplierResourceType());
-        this.onStart();
-    }
-
-    VirtualMachineNode(
-            List<FlowSupplier> suppliers, ChainWorkload workload, SimMachine machine, Consumer<Exception> completion) {
+    /**
+     * Create a virtual machine for a node of {@code cluster}, connected to the {@code suppliers} of {@code machine}: one
+     * for each type of resource.
+     */
+    public VirtualMachineNode(List<FlowSupplier> suppliers, SimMachine machine, VirtualCluster cluster) {
         super(((FlowNode) suppliers.getFirst()).getEngine());
-
-        this.snapshot = workload;
+        this.cluster = cluster;
 
         for (FlowSupplier supplier : suppliers) {
             new FlowEdge(this, supplier);
             ResourceType resourceType = supplier.getSupplierResourceType();
 
             this.usedResourceTypes.add(resourceType);
-
             ArrayList<ComputeResource> resources = machine.getResources(resourceType);
             if (resources.isEmpty()) {
                 throw new IllegalArgumentException("No resources of type " + resourceType + " found in machine ");
@@ -162,7 +107,6 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
 
             this.resourceCapacities[resourceType.ordinal()] =
                     resources.getFirst().getCapacity();
-
             this.resourceTimeScalingFactor[resourceType.ordinal()] =
                     1.0 / resources.getFirst().getCapacity();
             this.resourcePerformanceCounters[resourceType.ordinal()] = new PerformanceCounters();
@@ -170,39 +114,7 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
             this.resourceSupplies[resourceType.ordinal()] = 0.0;
         }
 
-        this.workloads = new LinkedList<>(workload.workloads());
-        this.checkpointInterval = workload.checkpointInterval();
-        this.checkpointDuration = workload.checkpointDuration();
-        this.checkpointIntervalScaling = workload.checkpointIntervalScaling();
-
         this.lastUpdate = clock.millis();
-
-        if (checkpointInterval > 0) {
-            this.createCheckpointNode();
-        }
-
-        this.workloadIndex = -1;
-        this.completion = completion;
-        this.onStart();
-    }
-
-    public Workload getNextWorkload() {
-        this.workloadIndex++;
-        return workloads.pop();
-    }
-
-    // TODO: Combine with Constructor
-    public void onStart() {
-        if (this.workloads.isEmpty()) {
-            return;
-        }
-
-        // Create and start a checkpoint node if initiated
-        if (checkpointInterval > 0) {
-            this.checkpointNode.start();
-        }
-
-        this.activeWorkload = this.getNextWorkload().startWorkload(this);
     }
 
     public void updateCounters(long now) {
@@ -235,53 +147,6 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
     @Override
     public long onUpdate(long now) {
         return Long.MAX_VALUE;
-    }
-
-    @Override
-    public void stopWorkload() {
-        this.stopWorkload(null);
-    }
-
-    private Exception stopWorkloadCause = null;
-
-    public void stopWorkload(Exception cause) {
-        if (cause != null) {
-            this.stopWorkloadCause = cause;
-        }
-
-        if (this.checkpointNode != null) {
-            this.checkpointNode.close();
-            this.checkpointNode = null;
-        }
-
-        if (this.activeWorkload != null) {
-            this.activeWorkload.stopWorkload();
-            this.activeWorkload = null;
-        }
-
-        this.closeNode();
-        if (this.completion != null) {
-            this.completion.accept(stopWorkloadCause);
-            this.completion = null;
-        }
-    }
-
-    ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-    // Checkpoint related functionality
-    ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-    @Override
-    public void createCheckpointNode() {
-        this.checkpointNode = new CheckpointNode(this);
-    }
-
-    @Override
-    public void makeSnapshot(long now) {
-
-        this.snapshot.removeWorkloads(this.workloadIndex);
-        this.workloadIndex = 0;
-
-        activeWorkload.makeSnapshot(now);
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -407,34 +272,17 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
     }
 
     /**
-     * Handle the removal of the workload.
-     * If there is a next workload available, start this workload
-     * Otherwise, close this SimChainWorkload
+     * Handle the removal of the connection to the workload. The {@link VirtualCluster} decides what runs next.
      *
-     * @param consumerEdge The edge to the active workload
+     * @param consumerEdge The edge to the workload
      */
     @Override
     public void removeConsumerEdge(FlowEdge consumerEdge) {
-        if (this.workloadEdge == null) {
-            return;
-        }
-
-        // Remove the connection to the active workload
-        this.activeWorkload = null;
         this.workloadEdge = null;
-
-        // Start next workload
-        if (!this.workloads.isEmpty()) {
-            this.activeWorkload = getNextWorkload().startWorkload(this);
-            return;
-        }
-
-        this.stopWorkload();
     }
 
     /**
-     * Handle the removal of the connection to the resource flow distributor
-     * When this happens, close the SimChainWorkload
+     * Handle the removal of the connection to the resource flow distributor. The machine is gone, so the cluster stops.
      *
      * @param supplierEdge The edge to the resource flow distributor
      */
@@ -444,7 +292,7 @@ public final class VirtualMachineNode extends WorkloadNode implements FlowSuppli
             return;
         }
 
-        this.stopWorkload();
+        this.cluster.stop(null);
     }
 
     @Override

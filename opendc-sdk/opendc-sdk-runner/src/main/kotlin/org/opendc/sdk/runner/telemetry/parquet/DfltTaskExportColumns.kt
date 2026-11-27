@@ -66,6 +66,11 @@ public object DfltTaskExportColumns {
             field = Types.optional(INT32).named("host_id"),
         ) { it.hostId }
 
+    public val HOST_IDS: ExportColumn<TaskSample> =
+        ExportColumn(
+            field = Types.optionalList().requiredElement(INT32).named("host_ids"),
+        ) { it.hostIds }
+
     public val CPU_USAGE: ExportColumn<TaskSample> =
         ExportColumn(
             field = Types.required(FLOAT).named("cpu_usage"),

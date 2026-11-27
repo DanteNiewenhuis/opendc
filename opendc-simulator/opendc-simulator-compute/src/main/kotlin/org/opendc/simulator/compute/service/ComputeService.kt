@@ -32,6 +32,7 @@ import org.opendc.simulator.compute.infrastructure.SimCluster
 import org.opendc.simulator.compute.infrastructure.SimDataCenter
 import org.opendc.simulator.compute.infrastructure.SimHost
 import org.opendc.simulator.compute.models.HostListener
+import org.opendc.simulator.compute.models.HostModel
 import org.opendc.simulator.compute.models.HostState
 import org.opendc.simulator.compute.power.PowerSourceNode
 import org.opendc.simulator.compute.power.batteries.BatteryNode
@@ -140,6 +141,12 @@ public class ComputeService(
     private var maxCores = 0
     private var maxMemory = DataSize.zero
 
+    /**
+     * The number of registered hosts of each model, to check whether a distributed task can ever get enough hosts of
+     * one model.
+     */
+    private val hostCounts = HashMap<HostModel, Int>()
+
     // ==================================================================================
     // Lifecycle
     // All functions related to changing the ComputeService state during its lifecycle
@@ -246,6 +253,7 @@ public class ComputeService(
 
         maxCores = maxOf(maxCores, model.coreCount)
         maxMemory = maxOf(maxMemory, DataSize.ofMiB(model.memoryCapacity))
+        hostCounts.merge(model, 1, Int::plus)
         _hosts.add(host)
 
         if (host.state == HostState.UP) {
@@ -261,6 +269,7 @@ public class ComputeService(
      */
     public fun removeHost(host: SimHost) {
         if (_hosts.remove(host)) {
+            hostCounts.computeIfPresent(host.model) { _, count -> if (count > 1) count - 1 else null }
             availableHosts.remove(host)
             scheduler.removeHost(host)
             host.removeListener(hostListener)
@@ -405,8 +414,10 @@ public class ComputeService(
                 task: SimTask,
                 newState: TaskState,
             ) {
-                // Identity comparison on purpose: SimHost.equals compares by id.
-                if (task.host !== host) {
+                // The run of a task reports through the host of its first node. Identity comparison on purpose:
+                // SimHost.equals compares by id.
+                val hosts = task.hosts
+                if (hosts == null || hosts[0] !== host) {
                     // This can happen when a task is rescheduled and started on another machine, while being deleted from
                     // the old machine.
                     return
@@ -421,15 +432,16 @@ public class ComputeService(
 
                     activeTasks.remove(task)
 
-                    val isKnownHost = host in _hosts
-                    if (!isKnownHost) {
-                        LOGGER.error { "Unknown host $host" }
+                    // Deleting the task also releases the capacity it reserved on its hosts
+                    for (taskHost in hosts) {
+                        if (taskHost !in _hosts) {
+                            LOGGER.error { "Unknown host $taskHost" }
+                        }
+
+                        taskHost.delete(task)
+
+                        updateHost(taskHost)
                     }
-
-                    // Deleting the task also releases the capacity it reserved on the host
-                    host.delete(task)
-
-                    updateHost(host)
 
                     if (newState == TaskState.COMPLETED) {
                         tasksCompleted++
@@ -563,9 +575,8 @@ public class ComputeService(
             if (result.resultType == SchedulingResultType.FAILURE) {
                 LOGGER.trace { "Task $task selected for scheduling but no capacity available for it at the moment" }
 
-                // Check if the task will every fit on any of the hosts.
-                // If not, terminate the host
-                if (task.memorySize > maxMemory || task.cpuCoreCount > maxCores) {
+                // Check if the task will ever fit on the hosts. If not, terminate the task
+                if (canNeverFit(task)) {
                     terminateOversizedTask(task, req)
                     continue
                 } else {
@@ -573,12 +584,36 @@ public class ComputeService(
                 }
             }
 
-            deployTask(task, result.host!!, req)
+            deployTask(task, result.hosts!!, req)
         }
     }
 
     /**
-     * Terminate a task that exceeds the capacity of every host, and remove it from the queue.
+     * Whether [task] can never be placed, even once every host is empty: a node needs a host with enough cores and
+     * memory, and a distributed task needs [SimTask.nodeCount] such hosts of one model, one for each node.
+     */
+    private fun canNeverFit(task: SimTask): Boolean {
+        if (task.memorySize > maxMemory || task.cpuCoreCount > maxCores) {
+            return true
+        }
+
+        if (task.nodeCount == 1) {
+            return false
+        }
+
+        for ((model, count) in hostCounts) {
+            if (count >= task.nodeCount &&
+                model.coreCount >= task.cpuCoreCount &&
+                DataSize.ofMiB(model.memoryCapacity) >= task.memorySize
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Terminate a task that can never be placed, and remove it from the queue.
      */
     private fun terminateOversizedTask(
         task: SimTask,
@@ -598,28 +633,40 @@ public class ComputeService(
     }
 
     /**
-     * Deploy the given task onto the host selected for it.
+     * Deploy the given task onto the hosts selected for it, one for each node.
      */
     private fun deployTask(
         task: SimTask,
-        host: SimHost,
+        hosts: Array<SimHost>,
         req: SchedulingRequest,
     ) {
-        LOGGER.info { "Assigned task $task to host $host" }
+        LOGGER.info { "Assigned task $task to hosts ${hosts.contentToString()}" }
 
         try {
-            task.onScheduled(host, req.submitTime)
+            task.onScheduled(hosts, req.submitTime)
 
-            host.spawn(task)
+            for (host in hosts) {
+                host.spawn(task)
+            }
+
+            task.startRun()
 
             attemptsSuccess++
 
             activeTasks.add(task)
 
-            updateHost(host)
+            for (host in hosts) {
+                updateHost(host)
+            }
         } catch (cause: Exception) {
             LOGGER.error(cause) { "Failed to deploy VM" }
             attemptsFailure++
+
+            // A task is placed on all of its hosts or on none
+            for (host in hosts) {
+                host.delete(task)
+            }
+            task.clearPlacement()
         }
     }
 

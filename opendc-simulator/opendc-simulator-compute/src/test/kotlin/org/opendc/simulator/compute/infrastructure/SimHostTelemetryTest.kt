@@ -22,6 +22,7 @@
 
 package org.opendc.simulator.compute.infrastructure
 
+import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Test
@@ -69,10 +70,11 @@ class SimHostTelemetryTest {
             )
 
         val task = mockk<SimTask>(relaxed = true)
+        every { task.hosts } returns null
 
         // This should not throw even if the task is not on the host
         assertDoesNotThrow {
-            host.getCpuStats(task)
+            host.getCpuStats(task, 0)
         }
     }
 }

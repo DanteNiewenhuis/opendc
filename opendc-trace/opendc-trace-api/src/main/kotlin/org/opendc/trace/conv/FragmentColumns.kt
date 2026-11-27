@@ -30,12 +30,12 @@ package org.opendc.trace.conv
 public const val FRAGMENT_DURATION: String = "duration"
 
 /**
- * Total CPU usage during the fragment in MHz.
+ * CPU usage of each node during the fragment in MHz.
  */
 public const val FRAGMENT_CPU_USAGE: String = "cpu_usage"
 
 /**
- * Total GPU usage during the fragment in MHz.
+ * GPU usage of each node during the fragment in MHz.
  */
 public const val FRAGMENT_GPU_USAGE: String = "gpu_usage"
 

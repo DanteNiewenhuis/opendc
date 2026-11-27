@@ -78,19 +78,23 @@ internal class TaskWriteSupport : WriteSupport<TaskParquetSchema>() {
         consumer.addLong(record.memCapacity.roundToLong())
         consumer.endField("mem_capacity", 5)
 
-        consumer.startField("deferrable", 6)
+        consumer.startField("node_count", 7)
+        consumer.addInteger(record.nodeCount)
+        consumer.endField("node_count", 7)
+
+        consumer.startField("deferrable", 12)
         consumer.addBoolean(record.deferrable)
-        consumer.endField("deferrable", 6)
+        consumer.endField("deferrable", 12)
 
         if (record.deadline != -1L) {
-            consumer.startField("deadline", 7)
+            consumer.startField("deadline", 13)
             consumer.addLong(record.deadline)
-            consumer.endField("deadline", 7)
+            consumer.endField("deadline", 13)
         }
 
-        consumer.startField("num_fragments", 8)
+        consumer.startField("num_fragments", 14)
         consumer.addInteger(record.numFragments)
-        consumer.endField("num_fragments", 8)
+        consumer.endField("num_fragments", 14)
 
         consumer.endMessage()
     }

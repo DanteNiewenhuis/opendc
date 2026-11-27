@@ -32,11 +32,14 @@ import org.opendc.simulator.compute.infrastructure.SimHost
 import org.opendc.simulator.compute.scheduler.SchedulingRequest
 import org.opendc.simulator.compute.service.ComputeService
 import org.opendc.simulator.compute.workload.ChainWorkload
-import org.opendc.simulator.compute.workload.VirtualMachineNode
+import org.opendc.simulator.compute.workload.VirtualCluster
 import org.opendc.simulator.compute.workload.Workload
 
 /**
  * A task managed by the [ComputeService], which runs on a [SimHost] once it is scheduled.
+ *
+ * A task can be distributed over several nodes, which each run on a different host. The core counts, capacities, and
+ * memory sizes of a task are those of a single node.
  *
  * Millions of instances can be alive during a simulation, so the fields are kept as small as possible: primitive
  * arrays instead of lists, and narrow types behind wider public properties. Avoid nullable primitives (`Long?`,
@@ -57,14 +60,18 @@ public class SimTask(
     public var deadline: Timestamp,
     parents: IntArray?,
     children: IntArray?,
+    nodeCount: Int = 1,
 ) {
     // ==================================================================================
     // Fields
     // Specification, dependencies, state, placement, and statistics of the task.
     // ==================================================================================
 
-    // The core counts are stored as Shorts but exposed as Ints. The public properties have no backing field, so they
-    // do not add to the size of a task.
+    // The node and core counts are stored as Shorts but exposed as Ints. The public properties have no backing field,
+    // so they do not add to the size of a task.
+    private val _nodeCount: Short = nodeCount.toShort()
+    public val nodeCount: Int get() = _nodeCount.toInt()
+
     private val _cpuCoreCount: Short = cpuCoreCount.toShort()
     public val cpuCoreCount: Int get() = _cpuCoreCount.toInt()
 
@@ -118,7 +125,7 @@ public class SimTask(
     private var watcher: TaskWatcher? = null
 
     /**
-     * The state of the task. Every change is reported to the [watcher] before it is applied, and to the [host] and the
+     * The state of the task. Every change is reported to the [watcher] before it is applied, and to the [hosts] and the
      * watchers of the [service] after, and failures and pauses are counted.
      */
     public var state: TaskState = TaskState.CREATED
@@ -140,31 +147,31 @@ public class SimTask(
 
             val oldState = field
             field = newState
-            host?.onTaskStateCountChanged(this, oldState)
+            hosts?.forEach { it.onTaskStateCountChanged(this, oldState) }
             service?.onTaskStateChanged(this)
         }
 
     /**
-     * The host this task is placed on, or `null` when the task is not placed on a host.
+     * The host of each node of this task, or `null` when the task is not placed. A task is always placed completely or
+     * not at all.
      */
-    public var host: SimHost? = null
-        internal set(newHost) {
-            field = newHost
-            if (newHost != null) {
-                hostId = newHost.id
-            }
-        }
-
-    // TODO: This is currently needed because host gets deleted before the final exporting. When exporting has been
-    // updated, remove hostId.
-    public var hostId: Int? = null
+    public var hosts: Array<SimHost>? = null
         private set
 
     /**
-     * The virtual machine running this task on its [host], or `null` when the task is not running on a host.
+     * The ids of the last [hosts] of this task, which are kept when the task is removed from them.
+     *
+     * TODO: This is currently needed because hosts gets cleared before the final exporting. When exporting has been
+     * updated, remove hostIds.
      */
-    public var virtualMachine: VirtualMachineNode? = null
-        internal set
+    public var hostIds: IntArray? = null
+        private set
+
+    /**
+     * The virtual machines running this task on its [hosts], one for each node, or `null` when the task is not running.
+     */
+    public var virtualCluster: VirtualCluster? = null
+        private set
 
     // The submission time is shifted by the workload loaders, so unlike the other statistics it can be set from outside.
     public var submittedAt: Timestamp = submissionTime
@@ -230,24 +237,35 @@ public class SimTask(
      * Reschedule the task, continuing from [workload]. Called by [ComputeService.rescheduleTask].
      */
     internal fun reschedule(workload: Workload) {
-        host = null
+        hosts = null
         this.workload = workload
         start()
     }
 
     /**
-     * Place the task on [host], right before it is spawned there. [queuedAt] is the time the task entered the
-     * scheduling queue, which is added to the [schedulingDelay].
+     * Place the task on [hosts], one for each node, right before it is spawned there. [queuedAt] is the time the task
+     * entered the scheduling queue, which is added to the [schedulingDelay].
      */
     internal fun onScheduled(
-        host: SimHost,
+        hosts: Array<SimHost>,
         queuedAt: Timestamp,
     ) {
+        require(hosts.size == nodeCount) { "Task $id has $nodeCount nodes, but is placed on ${hosts.size} hosts" }
         val now = Timestamp.ofEpochMs(service!!.clock.millis())
 
-        this.host = host
+        this.hosts = hosts
+        hostIds = IntArray(hosts.size) { hosts[it].id }
         scheduledAt = now
         schedulingDelay += now timeDelta queuedAt
+    }
+
+    /**
+     * Take the task off its [hosts]. This detaches the [virtualCluster], so a callback from it that arrives later is
+     * ignored. Called by [SimHost.delete].
+     */
+    internal fun clearPlacement() {
+        hosts = null
+        virtualCluster = null
     }
 
     /**
@@ -259,11 +277,11 @@ public class SimTask(
     }
 
     /**
-     * Remove the task from its host and from the [service]. Called by [ComputeService.deleteTask].
+     * Remove the task from its [hosts] and from the [service]. Called by [ComputeService.deleteTask].
      */
     internal fun delete() {
         cancelProvisioningRequest()
-        host?.delete(this)
+        hosts?.forEach { it.delete(this) }
         service!!.unregisterTask(this)
 
         workload = null
@@ -275,15 +293,19 @@ public class SimTask(
 
     // ==================================================================================
     // Runs
-    // A run is one execution of this task on a host: it starts in SimHost.spawn and ends when the workload stops, or
-    // when the task is removed from the host. A task can have several runs, for example after a host failure.
+    // A run is one execution of this task on its hosts: it starts once the task is spawned on all of them, and ends when
+    // the workload stops, or when the task is removed from its hosts. A task can have several runs, for example after a
+    // host failure.
     // ==================================================================================
 
     /**
-     * Start running this task on the machine of [host]. Called by [SimHost.spawn].
+     * Start running this task on its [hosts], node `n` on `hosts[n]`. Called by the [ComputeService] once the task is
+     * spawned on all of them. The run reports to the first host.
      */
-    internal fun startRun(host: SimHost) {
-        assert(virtualMachine == null) { "Concurrent job is already running" }
+    internal fun startRun() {
+        assert(virtualCluster == null) { "Concurrent job is already running" }
+        val hosts = checkNotNull(hosts) { "Task $id is not placed" }
+        val host = hosts[0]
 
         state = TaskState.RUNNING
         host.onTaskStateChanged(this)
@@ -298,23 +320,19 @@ public class SimTask(
                     workload.checkpointIntervalScaling(),
                 )
 
-        // The machine calls the callback once, when the workload stops. This can happen before startWorkload returns,
-        // in which case vm is still null and the run must not be recorded afterwards.
-        var vm: VirtualMachineNode? = null
-        var stopped = false
-        vm =
-            host.simMachine.startWorkload(chainWorkload) { cause ->
-                // Ignore the callback of an earlier run, which could arrive after the task was removed from the host.
-                if (vm != null && vm !== virtualMachine) {
-                    return@startWorkload
+        // The cluster calls the callback once, when the run stops. This can happen before start returns.
+        lateinit var cluster: VirtualCluster
+        cluster =
+            VirtualCluster(chainWorkload, Array(hosts.size) { hosts[it].simMachine }) { cause ->
+                // Ignore the callback of an earlier run, which could arrive after the task was removed from its hosts.
+                if (virtualCluster !== cluster) {
+                    return@VirtualCluster
                 }
-                stopped = true
                 onRunStopped(host, if (cause != null) TaskState.FAILED else TaskState.COMPLETED)
             }
 
-        if (!stopped) {
-            virtualMachine = vm
-        }
+        virtualCluster = cluster
+        cluster.start()
     }
 
     /**
@@ -326,19 +344,16 @@ public class SimTask(
             return
         }
 
-        assert(virtualMachine != null) { "Invalid job state" }
-        val virtualMachine = this.virtualMachine ?: return
+        assert(virtualCluster != null) { "Invalid job state" }
+        // Stopping the cluster can clear the field through the listeners, so keep it here
+        val virtualCluster = this.virtualCluster ?: return
 
-        // Set the state before stopping the machine: the machine reports the stop as a completion, which
-        // onRunStopped ignores because the task is no longer running.
+        // Set the state before stopping the cluster: it reports the stop as a completion, which onRunStopped ignores
+        // because the task is no longer running.
         state = target
-        if (target == TaskState.FAILED) {
-            virtualMachine.stopWorkload(Exception("Task has failed"))
-        } else {
-            virtualMachine.stopWorkload()
-        }
+        virtualCluster.stop(if (target == TaskState.FAILED) Exception("Task has failed") else null)
 
-        this.virtualMachine = null
+        this.virtualCluster = null
     }
 
     /**

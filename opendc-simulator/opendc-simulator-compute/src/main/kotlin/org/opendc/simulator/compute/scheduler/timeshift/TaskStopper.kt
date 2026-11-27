@@ -60,8 +60,9 @@ public class TaskStopper(
 
             val snapshots =
                 tasks.map {
-                    it.virtualMachine!!.makeSnapshot(clock.millis())
-                    it.virtualMachine!!.snapshot
+                    val cluster = it.virtualCluster!!
+                    cluster.makeSnapshot(clock.millis())
+                    cluster.snapshot
                 }
             host.pauseAllTasks()
 

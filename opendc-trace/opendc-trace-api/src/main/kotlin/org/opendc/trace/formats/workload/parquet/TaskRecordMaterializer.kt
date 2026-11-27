@@ -44,6 +44,7 @@ internal class TaskRecordMaterializer(schema: MessageType) : RecordMaterializer<
     private var localCpuCount = 0
     private var localCpuCapacity = 0.0
     private var localMemCapacity = 0.0
+    private var localNodeCount = 1
     private var localGpuCount = 0
     private var localGpuCapacity = 0.0
     private var localParents = mutableSetOf<Int>()
@@ -109,6 +110,12 @@ internal class TaskRecordMaterializer(schema: MessageType) : RecordMaterializer<
                                     localMemCapacity = value.toDouble()
                                 }
                             }
+                        "node_count" ->
+                            object : PrimitiveConverter() {
+                                override fun addInt(value: Int) {
+                                    localNodeCount = value
+                                }
+                            }
                         "gpu_count", "gpuMaxCores" ->
                             object : PrimitiveConverter() {
                                 override fun addInt(value: Int) {
@@ -153,6 +160,7 @@ internal class TaskRecordMaterializer(schema: MessageType) : RecordMaterializer<
                 localCpuCount = 0
                 localCpuCapacity = 0.0
                 localMemCapacity = 0.0
+                localNodeCount = 1
                 localGpuCount = 0
                 localGpuCapacity = 0.0
                 localParents.clear()
@@ -176,6 +184,7 @@ internal class TaskRecordMaterializer(schema: MessageType) : RecordMaterializer<
             localCpuCount,
             localCpuCapacity,
             localMemCapacity,
+            localNodeCount,
             localGpuCount,
             localGpuCapacity,
             localParents.toMutableSet(),
@@ -201,7 +210,7 @@ internal class TaskRecordMaterializer(schema: MessageType) : RecordMaterializer<
         private val listGroupConverter =
             object : GroupConverter() {
                 override fun getConverter(fieldIndex: Int): Converter {
-                    // fieldIndex = 0 corresponds to "element"
+                    // fieldIndex = 0 corresponds to "element" or "item"
                     require(fieldIndex == 0)
                     return entryConverter
                 }

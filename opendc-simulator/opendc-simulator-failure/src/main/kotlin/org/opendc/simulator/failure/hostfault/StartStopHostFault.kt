@@ -40,7 +40,7 @@ public class StartStopHostFault(
         for (host in victims) {
             val tasks = host.getInstances().toList()
 
-            val snapshots = tasks.map { it.virtualMachine!!.snapshot }
+            val snapshots = tasks.map { it.virtualCluster!!.snapshot }
             host.fail()
 
             for ((task, snapshot) in tasks.zip(snapshots)) {

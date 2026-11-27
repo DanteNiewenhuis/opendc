@@ -28,6 +28,7 @@ import org.apache.parquet.schema.LogicalTypeAnnotation
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.BINARY
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.FLOAT
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.INT32
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.INT64
 import org.apache.parquet.schema.Types
 import org.junit.jupiter.api.AfterEach
@@ -88,6 +89,78 @@ class ExporterTest {
             { assertEquals(0, rows[1].getFieldRepetitionCount("count")) },
             { assertEquals(2.25f, rows[1].getFloat("usage", 0)) },
         )
+    }
+
+    /**
+     * A list column is written with one element per value: an empty list has no elements, a null list is left out, and
+     * a null element is written to a list with optional elements.
+     */
+    @Test
+    fun testWriteList() {
+        class Ids(val ids: List<Int?>?) : Exportable
+
+        val column =
+            ExportColumn<Ids>(field = Types.optionalList().optionalElement(INT32).named("ids"), register = false) { it.ids }
+
+        Exporter(outputFile = path.toFile(), columns = listOf(column)).use { exporter ->
+            exporter.write(Ids(listOf(4, 2, 7)))
+            exporter.write(Ids(emptyList()))
+            exporter.write(Ids(null))
+            exporter.write(Ids(listOf(null, 5)))
+        }
+
+        val rows = LocalParquetReader(path, GroupReadSupport()).use { reader -> generateSequence { reader.read() }.toList() }
+
+        fun elements(row: Int): List<Int?> {
+            val list = rows[row].getGroup("ids", 0)
+            return (0 until list.getFieldRepetitionCount("list")).map { i ->
+                val element = list.getGroup("list", i)
+                if (element.getFieldRepetitionCount("element") == 0) null else element.getInteger("element", 0)
+            }
+        }
+
+        assertAll(
+            { assertEquals(4, rows.size) },
+            { assertEquals(listOf(4, 2, 7), elements(0)) },
+            { assertEquals(emptyList<Int?>(), elements(1)) },
+            { assertEquals(0, rows[2].getFieldRepetitionCount("ids")) },
+            { assertEquals(listOf(null, 5), elements(3)) },
+        )
+    }
+
+    /**
+     * A null element is rejected in a list whose elements are required.
+     */
+    @Test
+    fun testNullElementInRequiredList() {
+        class Ids(val ids: List<Int?>) : Exportable
+
+        val column =
+            ExportColumn<Ids>(field = Types.requiredList().requiredElement(INT32).named("ids"), register = false) { it.ids }
+
+        assertThrows<Exception> {
+            Exporter(outputFile = path.toFile(), columns = listOf(column)).use { exporter -> exporter.write(Ids(listOf(1, null))) }
+        }
+    }
+
+    /**
+     * A list column without the three-level structure is rejected when the exporter is created.
+     */
+    @Test
+    fun testTwoLevelList() {
+        class Ids(val ids: List<Int>) : Exportable
+
+        val field =
+            Types.requiredGroup()
+                .`as`(LogicalTypeAnnotation.listType())
+                .repeated(INT32)
+                .named("element")
+                .named("ids")
+        val column = ExportColumn<Ids>(field = field, register = false) { it.ids }
+
+        assertThrows<IllegalArgumentException> {
+            Exporter(outputFile = path.toFile(), columns = listOf(column))
+        }
     }
 
     /**

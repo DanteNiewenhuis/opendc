@@ -30,14 +30,21 @@ import org.opendc.common.units.TimeDelta
 /**
  * A contiguous slice of a task's execution during which the resource demand is constant.
  *
+ * A task with several nodes ([TaskSpec.nodeCount]) runs the slice on all its nodes at the same time, for the same
+ * duration. Each node demands [cpuUsage] and [gpuUsage], unless [cpuUsages] or [gpuUsages] give a demand per node.
+ *
  * @property duration How long this slice lasts. The default unit is millisecond: a bare number such as `1000`
  *   means 1000 ms.
- * @property cpuUsage The CPU demand held constant over the slice. The default unit is MHz: a bare number such as
- *   `2100` means 2100 MHz.
- * @property gpuUsage The GPU compute demand held constant over the slice. The default unit is MHz: a bare number such
- *   as `2100` means 2100 MHz.
+ * @property cpuUsage The CPU demand held constant over the slice, of every node. Ignored when [cpuUsages] is set. The
+ *   default unit is MHz: a bare number such as `2100` means 2100 MHz.
+ * @property gpuUsage The GPU compute demand held constant over the slice, of every node. Ignored when [gpuUsages] is
+ *   set. The default unit is MHz: a bare number such as `2100` means 2100 MHz.
  * @property gpuMemory The GPU memory demand held constant over the slice. The default unit is MiB: a bare number such
  *   as `1024` means 1024 MiB.
+ * @property cpuUsages The CPU demand of each node, or `null` if every node demands [cpuUsage]. Has one entry per node
+ *   of the task.
+ * @property gpuUsages The GPU compute demand of each node, or `null` if every node demands [gpuUsage]. Has one entry
+ *   per node of the task.
  */
 @Serializable
 public data class TaskFragmentSpec(
@@ -45,4 +52,12 @@ public data class TaskFragmentSpec(
     public val cpuUsage: Frequency,
     public val gpuUsage: Frequency = Frequency.ofMHz(0),
     public val gpuMemory: DataSize = DataSize.ofBytes(0),
-)
+    public val cpuUsages: List<Frequency>? = null,
+    public val gpuUsages: List<Frequency>? = null,
+) {
+    /** The CPU demand of node [node]. */
+    public fun cpuUsageOf(node: Int): Frequency = cpuUsages?.get(node) ?: cpuUsage
+
+    /** The GPU compute demand of node [node]. */
+    public fun gpuUsageOf(node: Int): Frequency = gpuUsages?.get(node) ?: gpuUsage
+}

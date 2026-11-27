@@ -25,6 +25,8 @@ package org.opendc.simulator.compute.scheduler
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.junit.jupiter.api.assertThrows
@@ -77,6 +79,7 @@ internal class FilterSchedulerTest {
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
@@ -95,24 +98,27 @@ internal class FilterSchedulerTest {
         every { hostA.state } returns HostState.DOWN
         every { hostA.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
         every { hostB.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
         // Make sure we get the first host both times
         assertAll(
-            { assertEquals(hostA, scheduler.select(mutableListOf(req).iterator()).host) },
-            { assertEquals(hostA, scheduler.select(mutableListOf(req).iterator()).host) },
+            { assertEquals(hostA, scheduler.select(mutableListOf(req).iterator()).hosts?.single()) },
+            { assertEquals(hostA, scheduler.select(mutableListOf(req).iterator()).hosts?.single()) },
         )
     }
 
@@ -128,11 +134,13 @@ internal class FilterSchedulerTest {
         every { host.state } returns HostState.DOWN
         every { host.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { host.isEmpty() } returns true
+        every { host.isExclusive } returns false
 
         scheduler.addHost(host.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
@@ -151,15 +159,17 @@ internal class FilterSchedulerTest {
         every { host.state } returns HostState.UP
         every { host.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { host.isEmpty() } returns true
+        every { host.isExclusive } returns false
 
         scheduler.addHost(host.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(host, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(host, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -175,22 +185,25 @@ internal class FilterSchedulerTest {
         every { hostA.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { hostA.availableMemory } returns DataSize.ofMiB(512)
         every { hostA.isEmpty() } returns false
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
         every { hostB.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { hostB.availableMemory } returns DataSize.ofMiB(2048)
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -206,11 +219,13 @@ internal class FilterSchedulerTest {
         every { host.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { host.availableMemory } returns DataSize.ofMiB(2048)
         every { host.isEmpty() } returns true
+        every { host.isExclusive } returns false
 
         scheduler.addHost(host.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(2300)
         every { req.isCancelled } returns false
 
@@ -231,6 +246,7 @@ internal class FilterSchedulerTest {
         every { hostA.provisionedCpuCores } returns 3
         every { hostA.availableCpuCores } returns 1
         every { hostA.isEmpty() } returns false
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
@@ -238,16 +254,18 @@ internal class FilterSchedulerTest {
         every { hostB.provisionedCpuCores } returns 0
         every { hostB.availableCpuCores } returns 4
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -263,11 +281,13 @@ internal class FilterSchedulerTest {
         every { host.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { host.provisionedCpuCores } returns 0
         every { host.isEmpty() } returns true
+        every { host.isExclusive } returns false
 
         scheduler.addHost(host.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 8
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
@@ -287,6 +307,7 @@ internal class FilterSchedulerTest {
         every { hostA.model } returns HostModel(8 * 2600.0, 8, 2048)
         every { hostA.availableMemory } returns DataSize.ofMiB(512)
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
         scheduler.addHost(hostA.withIds())
 
         val hostB = mockk<SimHost>()
@@ -294,15 +315,17 @@ internal class FilterSchedulerTest {
         every { hostB.model } returns HostModel(4 * 3200.0, 4, 2048)
         every { hostB.availableMemory } returns DataSize.ofMiB(512)
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.task.cpuCapacity } returns Frequency.ofMHz(2 * 3200.0)
         every { req.isCancelled } returns false
 
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -318,22 +341,25 @@ internal class FilterSchedulerTest {
         every { hostA.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { hostA.instanceCount } returns 2
         every { hostA.isEmpty() } returns false
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
         every { hostB.model } returns HostModel(4 * 2600.0, 4, 2048)
         every { hostB.instanceCount } returns 0
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     // TODO: fix SameHostFilter
@@ -347,6 +373,7 @@ internal class FilterSchedulerTest {
 
         val reqA = mockk<SchedulingRequest>()
         every { reqA.task.cpuCoreCount } returns 2
+        every { reqA.task.nodeCount } returns 1
         every { reqA.task.memorySize } returns DataSize.ofMiB(1024)
         every { reqA.isCancelled } returns false
         val taskA = mockk<SimTask>()
@@ -359,6 +386,7 @@ internal class FilterSchedulerTest {
         every { hostA.getInstances() } returns emptySet()
         every { hostA.provisionedCpuCores } returns 3
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
@@ -366,21 +394,23 @@ internal class FilterSchedulerTest {
         every { hostB.getInstances() } returns setOf(reqA.task)
         every { hostB.provisionedCpuCores } returns 0
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val reqB = mockk<SchedulingRequest>()
         every { reqB.task.cpuCoreCount } returns 2
+        every { reqB.task.nodeCount } returns 1
         every { reqB.task.memorySize } returns DataSize.ofMiB(1024)
         every { reqB.task.cpuCapacity } returns Frequency.ofMHz(0.0)
         every { reqB.isCancelled } returns false
 
-        assertEquals(hostA, scheduler.select(mutableListOf(reqB).iterator()).host)
+        assertEquals(hostA, scheduler.select(mutableListOf(reqB).iterator()).hosts?.single())
 
 //        every { reqB.task.meta } returns mapOf("scheduler_hint:same_host" to setOf(reqA.task.id))
 
-        assertEquals(hostB, scheduler.select(mutableListOf(reqB).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(reqB).iterator()).hosts?.single())
     }
 
     // Fix DifferentHostFilter
@@ -394,6 +424,7 @@ internal class FilterSchedulerTest {
 
         val reqA = mockk<SchedulingRequest>()
         every { reqA.task.cpuCoreCount } returns 2
+        every { reqA.task.nodeCount } returns 1
         every { reqA.task.memorySize } returns DataSize.ofMiB(1024)
         every { reqA.isCancelled } returns false
         val taskA = mockk<SimTask>()
@@ -406,6 +437,7 @@ internal class FilterSchedulerTest {
         every { hostA.getInstances() } returns setOf(reqA.task)
         every { hostA.provisionedCpuCores } returns 3
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
@@ -413,20 +445,22 @@ internal class FilterSchedulerTest {
         every { hostB.getInstances() } returns emptySet()
         every { hostB.provisionedCpuCores } returns 0
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val reqB = mockk<SchedulingRequest>()
         every { reqB.task.cpuCoreCount } returns 2
+        every { reqB.task.nodeCount } returns 1
         every { reqB.task.memorySize } returns DataSize.ofMiB(1024)
         every { reqB.isCancelled } returns false
 
-        assertEquals(hostA, scheduler.select(mutableListOf(reqB).iterator()).host)
+        assertEquals(hostA, scheduler.select(mutableListOf(reqB).iterator()).hosts?.single())
 
 //        every { reqB.task.meta } returns mapOf("scheduler_hint:different_host" to setOf(taskA.id))
 
-        assertEquals(hostB, scheduler.select(mutableListOf(reqB).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(reqB).iterator()).hosts?.single())
     }
 
     @Test
@@ -450,6 +484,7 @@ internal class FilterSchedulerTest {
             )
         every { hostA.provisionedGpuCores } returns 0
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
         scheduler.addHost(hostA.withIds())
 
         val hostB = mockk<SimHost>()
@@ -466,15 +501,17 @@ internal class FilterSchedulerTest {
             )
         every { hostB.provisionedGpuCores } returns 0
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.gpuCoreCount } returns 9
+        every { req.task.nodeCount } returns 1
         every { req.task.gpuCapacity } returns Frequency.ofMHz(9 * 3200.0)
         every { req.isCancelled } returns false
 
         // filter selects hostB because hostA does not have enough GPU capacity
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -498,6 +535,7 @@ internal class FilterSchedulerTest {
             )
         every { hostA.availableMemory } returns DataSize.ofMiB(512)
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
         scheduler.addHost(hostA.withIds())
 
         val hostB = mockk<SimHost>()
@@ -514,15 +552,17 @@ internal class FilterSchedulerTest {
             )
         every { hostB.availableMemory } returns DataSize.ofMiB(512)
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.gpuCoreCount } returns 8
+        every { req.task.nodeCount } returns 1
         every { req.task.gpuCapacity } returns Frequency.ofMHz(8 * 3200.0)
         every { req.isCancelled } returns false
 
         // filter selects hostB because hostA does not have enough GPU capacity
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -539,6 +579,7 @@ internal class FilterSchedulerTest {
         every { hostA.availableMemory } returns DataSize.ofMiB(1024)
         every { hostA.availableCpuCores } returns 4
         every { hostA.isEmpty() } returns false
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
@@ -546,16 +587,18 @@ internal class FilterSchedulerTest {
         every { hostB.availableMemory } returns DataSize.ofMiB(512)
         every { hostB.availableCpuCores } returns 4
         every { hostB.isEmpty() } returns false
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(hostA, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostA, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -572,6 +615,7 @@ internal class FilterSchedulerTest {
         every { hostA.availableMemory } returns DataSize.ofMiB(1024)
         every { hostA.availableCpuCores } returns 12
         every { hostA.isEmpty() } returns true
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
@@ -579,16 +623,18 @@ internal class FilterSchedulerTest {
         every { hostB.availableMemory } returns DataSize.ofMiB(512)
         every { hostB.availableCpuCores } returns 4
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -605,6 +651,7 @@ internal class FilterSchedulerTest {
         every { hostA.provisionedCpuCores } returns 2
         every { hostA.availableCpuCores } returns 4
         every { hostA.isEmpty() } returns false
+        every { hostA.isExclusive } returns false
 
         val hostB = mockk<SimHost>()
         every { hostB.state } returns HostState.UP
@@ -612,16 +659,18 @@ internal class FilterSchedulerTest {
         every { hostB.provisionedCpuCores } returns 0
         every { hostB.availableCpuCores } returns 4
         every { hostB.isEmpty() } returns true
+        every { hostB.isExclusive } returns false
 
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns 2
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(1024)
         every { req.isCancelled } returns false
 
-        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(req).iterator()).hosts?.single())
     }
 
     @Test
@@ -633,7 +682,7 @@ internal class FilterSchedulerTest {
         scheduler.addHost(small.withIds())
         scheduler.addHost(large.withIds())
 
-        assertEquals(large, scheduler.select(mutableListOf(mockRequest(cores = 4)).iterator()).host)
+        assertEquals(large, scheduler.select(mutableListOf(mockRequest(cores = 4)).iterator()).hosts?.single())
     }
 
     @Test
@@ -674,7 +723,7 @@ internal class FilterSchedulerTest {
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
-        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -687,7 +736,7 @@ internal class FilterSchedulerTest {
         scheduler.addHost(hostB.withIds())
         scheduler.addHost(hostA.withIds())
 
-        assertEquals(hostA, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostA, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -699,15 +748,15 @@ internal class FilterSchedulerTest {
         scheduler.addHost(hostA.withIds())
         scheduler.addHost(hostB.withIds())
 
-        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
-        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
+        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
 
         every { hostA.availableMemory } returns DataSize.ofMiB(1024)
         every { hostB.availableMemory } returns DataSize.ofMiB(512)
         scheduler.updateHost(hostA)
         scheduler.updateHost(hostB)
 
-        assertEquals(hostA, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostA, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -726,7 +775,7 @@ internal class FilterSchedulerTest {
         scheduler.addHost(hostB.withIds())
         scheduler.addHost(hostC.withIds())
 
-        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -736,8 +785,8 @@ internal class FilterSchedulerTest {
         val hosts = (1..40).map { mockHost(availableMemory = it * 10L, instances = 1) }
         hosts.forEach { scheduler.addHost(it.withIds()) }
 
-        assertEquals(hosts.last(), scheduler.select(mutableListOf(mockRequest()).iterator()).host)
-        assertEquals(hosts.last(), scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hosts.last(), scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
+        assertEquals(hosts.last(), scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -750,7 +799,7 @@ internal class FilterSchedulerTest {
         hosts.forEach { scheduler.addHost(it.withIds()) }
 
         // The host with the most memory is rejected, the second best is taken and the third is never tested
-        assertEquals(hosts[2], scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hosts[2], scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
         assertEquals(listOf(hosts[1], hosts[2]), tested)
     }
 
@@ -770,12 +819,12 @@ internal class FilterSchedulerTest {
         scheduler.updateHost(hostB)
 
         // Memory ranges over 200 and instances over 2: B scores 0.5, A scores 1 - 1 = 0
-        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostB, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
 
         // A host with many instances widens the instance range to 10, so instances weigh less: A scores 1 - 0.2 = 0.8
         scheduler.addHost(mockHost(memory = 4096, availableMemory = 850, instances = 10).withIds())
 
-        assertEquals(hostA, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(hostA, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -786,19 +835,21 @@ internal class FilterSchedulerTest {
         val second = mockHost()
         scheduler.addHost(first.withIds())
         scheduler.addHost(second.withIds())
-        assertEquals(first, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(first, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
 
         // Once the first host runs a task, the second stands in for the empty hosts and has more memory
         every { first.isEmpty() } returns false
+        every { first.isExclusive } returns false
         every { first.availableMemory } returns DataSize.ofMiB(1024)
         scheduler.updateHost(first)
-        assertEquals(second, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(second, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
 
         // When the first host is empty again, it takes over because its id is lower
         every { first.isEmpty() } returns true
+        every { first.isExclusive } returns false
         every { first.availableMemory } returns DataSize.ofMiB(2048)
         scheduler.updateHost(first)
-        assertEquals(first, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(first, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -812,11 +863,11 @@ internal class FilterSchedulerTest {
 
         every { best.state } returns HostState.ERROR
         scheduler.failHost(best)
-        assertEquals(other, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(other, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
 
         every { best.state } returns HostState.UP
         scheduler.restartHost(best)
-        assertEquals(best, scheduler.select(mutableListOf(mockRequest()).iterator()).host)
+        assertEquals(best, scheduler.select(mutableListOf(mockRequest()).iterator()).hosts?.single())
     }
 
     @Test
@@ -834,7 +885,7 @@ internal class FilterSchedulerTest {
         val result = scheduler.select(queue.iterator())
 
         assertEquals(next, result.req)
-        assertEquals(host, result.host)
+        assertEquals(host, result.hosts?.single())
         assertEquals(listOf(delayed), queue)
     }
 
@@ -862,6 +913,96 @@ internal class FilterSchedulerTest {
 
         assertEquals(SchedulingResultType.FAILURE, result.resultType)
         assertEquals(next, result.req)
+    }
+
+    @Test
+    fun testDistributedTaskGetsHostsOfOneModel() {
+        val scheduler = FilterScheduler(filters = listOf(ComputeFilter()), weighers = emptyList())
+        // Two models, alternating: 0, 2 and 4 are small, 1, 3 and 5 are large
+        val hosts = List(6) { if (it % 2 == 0) realHost(it, 0, 8, 16_384) else realHost(it, 1, 16, 32_768) }
+        hosts.forEach { scheduler.addHost(it) }
+
+        // Without weighers, the model of the lowest id wins
+        assertEquals(listOf(0, 2, 4), scheduler.select(realTask(0, nodes = 3))?.map { it.id })
+
+        // Six hosts are empty, but no model has four
+        assertEquals(null, scheduler.select(realTask(1, nodes = 4)))
+
+        // Host 0 is used, so its model has two empty hosts left: too few for three nodes, so the other model is used
+        scheduler.place(realTask(2), arrayOf(hosts[0]))
+        assertEquals(listOf(1, 3, 5), scheduler.select(realTask(3, nodes = 3))?.map { it.id })
+
+        // Both models have two empty hosts: the tie goes to the model whose first empty host has the lowest id
+        assertEquals(listOf(1, 3), scheduler.select(realTask(4, nodes = 2))?.map { it.id })
+    }
+
+    @Test
+    fun testDistributedTaskGetsHighestRankedModel() {
+        val scheduler = FilterScheduler(filters = listOf(ComputeFilter()), weighers = listOf(RamWeigher(1.0)))
+        val hosts = List(6) { if (it % 2 == 0) realHost(it, 0, 8, 16_384) else realHost(it, 1, 16, 32_768) }
+        hosts.forEach { scheduler.addHost(it) }
+
+        // The hosts with the most memory
+        assertEquals(listOf(1, 3), scheduler.select(realTask(0, nodes = 2))?.map { it.id })
+    }
+
+    @Test
+    fun testDistributedTaskWaitsForEnoughEmptyHosts() {
+        val scheduler = FilterScheduler(filters = listOf(ComputeFilter()), weighers = emptyList())
+        val hosts = Array(3) { realHost(it, 0, 8, 16_384) }
+        hosts.forEach { scheduler.addHost(it) }
+
+        val single = realTask(0)
+        scheduler.place(single, arrayOf(hosts[1]))
+        assertEquals(null, scheduler.select(realTask(1, nodes = 3)))
+
+        scheduler.remove(single, arrayOf(hosts[1]))
+        assertEquals(hosts.toList(), scheduler.select(realTask(2, nodes = 3))?.toList())
+    }
+
+    @Test
+    fun testDistributedTaskOnlyGetsHostsItFits() {
+        // No filter checks the cores, but every node must fit its host
+        val scheduler = FilterScheduler(filters = emptyList(), weighers = emptyList())
+        val small = realHost(0, 0, 4, 16_384)
+        val large = List(2) { realHost(it + 1, 1, 16, 16_384) }
+        scheduler.addHost(small)
+        large.forEach { scheduler.addHost(it) }
+
+        assertEquals(null, scheduler.select(realTask(0, cores = 8, nodes = 3)))
+        assertEquals(large, scheduler.select(realTask(1, cores = 8, nodes = 2))?.toList())
+    }
+
+    @Test
+    fun testHostsOfDistributedTaskGetNoOtherTask() {
+        val scheduler = FilterScheduler(filters = listOf(ComputeFilter(), VCpuFilter(1.0)), weighers = emptyList())
+        val hosts = Array(3) { realHost(it, 0, 8, 16_384) }
+        hosts.forEach { scheduler.addHost(it) }
+
+        val distributed = realTask(0, nodes = 2)
+        val placed = checkNotNull(scheduler.select(distributed))
+        assertEquals(hosts.toList().subList(0, 2), placed.toList())
+        scheduler.place(distributed, placed)
+        assertTrue(placed.all { it.isExclusive })
+
+        val single = realTask(1)
+        assertFalse(hosts[0].canFit(single))
+        assertEquals(listOf(hosts[2]), scheduler.select(single)?.toList())
+        scheduler.place(single, arrayOf(hosts[2]))
+
+        // Nothing is empty, and only the hosts of the distributed task have all their cores free
+        assertFalse(hosts[2].canFit(realTask(2, nodes = 2)))
+        assertEquals(null, scheduler.select(realTask(3, nodes = 2)))
+        assertEquals(null, scheduler.select(realTask(4, cores = 8)))
+
+        scheduler.remove(distributed, placed)
+        assertFalse(hosts[0].isExclusive)
+        assertEquals(listOf(hosts[0]), scheduler.select(realTask(5, cores = 8))?.toList())
+    }
+
+    @Test
+    fun testMatchesReferenceWithDistributedTasks() {
+        checkAgainstReference(listOf(RamWeigher(1.0), InstanceCountWeigher(-0.5)), seed = 4, distributed = true)
     }
 
     @Test
@@ -920,11 +1061,13 @@ internal class FilterSchedulerTest {
     /**
      * Places and finishes random tasks and fails and restarts random hosts, checking every selection against a naive
      * reference: test every available host, score each with the weight ranges seen so far, and take the highest score,
-     * the lowest id on a tie.
+     * the lowest id on a tie. If [distributed], some tasks have several nodes, which take the empty hosts of the best
+     * ranked model that has enough of them.
      */
     private fun checkAgainstReference(
         weighers: List<HostWeigher>,
         seed: Long,
+        distributed: Boolean = false,
     ) {
         val filters = listOf(ComputeFilter(), VCpuFilter(1.0), RamFilter(1.0), InstanceCountFilter(6))
         // Small blocks, so the ranking has many of them and they are split, merged and skipped
@@ -963,6 +1106,11 @@ internal class FilterSchedulerTest {
             observe(it)
         }
 
+        // The hosts of each distributed task
+        val hostsOf = HashMap<SimTask, List<SimHost>>()
+        var distributedTried = 0
+        var distributedPlaced = 0
+
         repeat(3000) { step ->
             val roll = random.nextInt(100)
             val host = hosts[random.nextInt(hosts.size)]
@@ -971,45 +1119,58 @@ internal class FilterSchedulerTest {
                     val cores = 1 + random.nextInt(8)
                     // Up to 24 GiB, so memory rather than cores sometimes decides
                     val memory = 512 * (1 + random.nextInt(48))
-                    val task =
-                        SimTask(
-                            step,
-                            Timestamp.zero,
-                            TimeDelta.ofMs(1000),
-                            cores,
-                            Frequency.ofMHz(cores * 2600.0),
-                            DataSize.ofMiB(memory),
-                            0,
-                            Frequency.zero,
-                            DataSize.zero,
-                            null,
-                            false,
-                            Timestamp.ofEpochMs(Long.MAX_VALUE),
-                            null,
-                            null,
-                        )
+                    // A quarter of the tasks is distributed over two to four hosts
+                    val nodes = if (distributed && random.nextInt(4) == 0) 2 + random.nextInt(3) else 1
+                    val task = realTask(step, cores, memory, nodes)
 
+                    val order = compareByDescending<SimHost> { score(it) }.thenBy { it.id }
                     val expected =
-                        hosts
-                            .filter { candidate -> filters.all { it.test(candidate, task) } }
-                            .sortedWith(compareByDescending<SimHost> { score(it) }.thenBy { it.id })
-                            .firstOrNull()
-                    val actual = scheduler.select(mutableListOf(SchedulingRequest(task, Timestamp.zero)).iterator()).host
-                    assertEquals(expected, actual) { "Different host chosen at step $step" }
+                        if (nodes == 1) {
+                            hosts
+                                .filter { candidate -> !candidate.isExclusive && filters.all { it.test(candidate, task) } }
+                                .sortedWith(order)
+                                .take(1)
+                                .ifEmpty { null }
+                        } else {
+                            // The best ranked model that has enough empty hosts, and its hosts with the lowest ids
+                            hosts
+                                .filter { candidate ->
+                                    candidate.isEmpty() && candidate.canFit(task) && filters.all { it.test(candidate, task) }
+                                }.groupBy { it.modelId }
+                                .values
+                                .filter { it.size >= nodes }
+                                .map { group -> group.sortedBy { it.id } }
+                                .minWithOrNull { a, b -> order.compare(a.first(), b.first()) }
+                                ?.take(nodes)
+                        }
+                    val actual = scheduler.select(task)?.toList()
+                    assertEquals(expected, actual) { "Different hosts chosen at step $step" }
 
-                    if (actual != null) {
-                        actual.tasks().add(task)
-                        actual.reserve(task)
-                        scheduler.updateHost(actual)
-                        observe(actual)
+                    for (placed in actual.orEmpty()) {
+                        placed.tasks().add(task)
+                        placed.reserve(task)
+                        scheduler.updateHost(placed)
+                        // The scheduler does not rank the hosts of a distributed task, so it does not see their weights
+                        if (nodes == 1) {
+                            observe(placed)
+                        }
+                    }
+                    if (nodes > 1) {
+                        distributedTried++
+                    }
+                    if (actual != null && nodes > 1) {
+                        hostsOf[task] = actual
+                        distributedPlaced++
                     }
                 }
                 roll < 90 && host.state == HostState.UP && !host.isEmpty() -> {
                     val task = host.tasks().first()
-                    host.tasks().remove(task)
-                    host.release(task)
-                    scheduler.updateHost(host)
-                    observe(host)
+                    for (taskHost in hostsOf.remove(task) ?: listOf(host)) {
+                        taskHost.tasks().remove(task)
+                        taskHost.release(task)
+                        scheduler.updateHost(taskHost)
+                        observe(taskHost)
+                    }
                 }
                 roll < 95 && host.state == HostState.UP -> {
                     // As a failing host does: it leaves the pool, then its tasks are removed
@@ -1019,6 +1180,18 @@ internal class FilterSchedulerTest {
                     scheduler.failHost(host)
                     tasks.forEach { host.release(it) }
                     scheduler.updateHost(host)
+
+                    // A distributed task stops on all of its hosts
+                    for (task in tasks) {
+                        for (other in hostsOf.remove(task).orEmpty()) {
+                            if (other !== host) {
+                                other.tasks().remove(task)
+                                other.release(task)
+                                scheduler.updateHost(other)
+                                observe(other)
+                            }
+                        }
+                    }
                 }
                 roll >= 95 && host.state == HostState.ERROR -> {
                     host.recover()
@@ -1026,6 +1199,60 @@ internal class FilterSchedulerTest {
                     observe(host)
                 }
             }
+        }
+        if (distributed) {
+            // Both placing and waiting were checked
+            assertTrue(distributedPlaced in 1 until distributedTried) { "$distributedPlaced of $distributedTried placed" }
+        }
+    }
+
+    private fun realTask(
+        id: Int,
+        cores: Int = 1,
+        memory: Int = 1024,
+        nodes: Int = 1,
+    ): SimTask =
+        SimTask(
+            id,
+            Timestamp.zero,
+            TimeDelta.ofMs(1000),
+            cores,
+            Frequency.ofMHz(cores * 2600.0),
+            DataSize.ofMiB(memory),
+            0,
+            Frequency.zero,
+            DataSize.zero,
+            null,
+            false,
+            Timestamp.ofEpochMs(Long.MAX_VALUE),
+            null,
+            null,
+            nodes,
+        )
+
+    /** The hosts selected for [task], or null if it cannot be placed now. */
+    private fun FilterScheduler.select(task: SimTask): Array<SimHost>? =
+        select(mutableListOf(SchedulingRequest(task, Timestamp.zero)).iterator()).hosts
+
+    /** Spawn [task] on [hosts], and tell the scheduler, as the ComputeService does. */
+    private fun FilterScheduler.place(
+        task: SimTask,
+        hosts: Array<SimHost>,
+    ) {
+        for (host in hosts) {
+            host.spawn(task)
+            updateHost(host)
+        }
+    }
+
+    /** Delete [task] from [hosts], and tell the scheduler, as the ComputeService does. */
+    private fun FilterScheduler.remove(
+        task: SimTask,
+        hosts: Array<SimHost>,
+    ) {
+        for (host in hosts) {
+            host.delete(task)
+            updateHost(host)
         }
     }
 
@@ -1056,6 +1283,7 @@ internal class FilterSchedulerTest {
         every { host.availableMemory } returns DataSize.ofMiB(availableMemory)
         every { host.instanceCount } returns instances
         every { host.isEmpty() } returns (instances == 0)
+        every { host.isExclusive } returns false
         return host
     }
 
@@ -1065,6 +1293,7 @@ internal class FilterSchedulerTest {
     ): SchedulingRequest {
         val req = mockk<SchedulingRequest>()
         every { req.task.cpuCoreCount } returns cores
+        every { req.task.nodeCount } returns 1
         every { req.task.memorySize } returns DataSize.ofMiB(memory)
         every { req.isCancelled } returns false
         return req
